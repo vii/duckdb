@@ -77,6 +77,14 @@ public:
 	static bool OperatorIsCorrelated(LogicalOperatorType type);
 	static bool ContainsCorrelatedOperator(LogicalOperator &op);
 
+	//! Try to prove that no two output rows have equal values for every binding,
+	//! with NULLs treated as equal. GROUP BY requires this key semantics. False
+	//! means unproven.
+	static bool CanProveStrictKey(LogicalOperator &op, const vector<ColumnBinding> &bindings);
+	//! Try to prove the weaker key used by ordinary equality joins, where NULL
+	//! never matches NULL. False means unproven.
+	static bool CanProveEqualityKey(LogicalOperator &op, const vector<ColumnBinding> &bindings);
+
 	//! Inspect and remap bound expressions after a rewrite changes the visible
 	//! binding space.
 	static bool ExpressionIsColumnRefTo(const Expression &expr, const ColumnBinding &binding);

@@ -35,6 +35,7 @@ add_library_unity(
   logical_column_flow.cpp
   logical_column_visibility.cpp
   logical_column_flow_policy.cpp
+  logical_key_properties.cpp
   optimizer.cpp
   outer_join_simplification.cpp
   partial_aggregate_pushdown.cpp
