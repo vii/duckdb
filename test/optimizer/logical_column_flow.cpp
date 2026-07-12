@@ -24,6 +24,15 @@ unique_ptr<LogicalOperator> MakeColumnSource(TableIndex output_index, int32_t va
 	return std::move(projection);
 }
 
+unique_ptr<LogicalOperator> MakeTwoColumnSource(TableIndex output_index) {
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(2)));
+	auto projection = make_uniq<LogicalProjection>(output_index, std::move(expressions));
+	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(output_index.index + 1000)));
+	return std::move(projection);
+}
+
 ColumnBinding SourceBinding(TableIndex table_index) {
 	return ColumnBinding(table_index, ProjectionIndex(0));
 }
@@ -174,6 +183,49 @@ TEST_CASE("Logical column flow resolves output types and definitions", "[optimiz
 	auto resolved = LogicalColumnFlow::ResolveBinding(SourceBinding(source_index), *source);
 	REQUIRE(resolved);
 	REQUIRE(resolved->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT);
+}
+
+TEST_CASE("Logical column flow exposes hidden projection-map columns", "[optimizer][column_flow]") {
+	auto source_index = TableIndex(80);
+	auto filter = make_uniq<LogicalFilter>();
+	filter->projection_map.push_back(ProjectionIndex(0));
+	filter->children.push_back(MakeTwoColumnSource(source_index));
+	unique_ptr<LogicalOperator> root = std::move(filter);
+
+	auto hidden = ColumnBinding(source_index, ProjectionIndex(1));
+	ColumnBinding visible;
+	REQUIRE(!LogicalColumnFlow::FindVisibleBindingForSource(*root, hidden, visible));
+	REQUIRE(LogicalColumnFlow::MakeBindingVisible(root, hidden, visible));
+	REQUIRE(visible == hidden);
+	REQUIRE(root->Cast<LogicalFilter>().projection_map ==
+	        vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(1)});
+	REQUIRE(LogicalColumnFlow::FindVisibleBindingForSource(*root, hidden, visible));
+}
+
+TEST_CASE("Hidden binding visibility rejects an unsafe path without mutation", "[optimizer][column_flow]") {
+	auto source_index = TableIndex(90);
+	auto filter = make_uniq<LogicalFilter>();
+	filter->projection_map.push_back(ProjectionIndex(0));
+	filter->children.push_back(MakeTwoColumnSource(source_index));
+	auto *filter_ptr = filter.get();
+	auto distinct = make_uniq<LogicalDistinct>(DistinctType::DISTINCT);
+	distinct->children.push_back(std::move(filter));
+	unique_ptr<LogicalOperator> root = std::move(distinct);
+
+	ColumnBinding visible;
+	REQUIRE(!LogicalColumnFlow::MakeBindingVisible(root, ColumnBinding(source_index, ProjectionIndex(1)), visible));
+	REQUIRE(!visible.table_index.IsValid());
+	REQUIRE(root->type == LogicalOperatorType::LOGICAL_DISTINCT);
+	REQUIRE(filter_ptr->projection_map == vector<ProjectionIndex> {ProjectionIndex(0)});
+}
+
+TEST_CASE("Hidden binding barriers are reported before exposure", "[optimizer][column_flow]") {
+	auto source_index = TableIndex(110);
+	auto distinct = make_uniq<LogicalDistinct>(DistinctType::DISTINCT);
+	distinct->children.push_back(MakeColumnSource(source_index, 1));
+	string barrier;
+	REQUIRE(LogicalColumnFlow::FindHiddenBindingBarrier(*distinct, SourceBinding(source_index), barrier));
+	REQUIRE(barrier == LogicalOperatorToString(LogicalOperatorType::LOGICAL_DISTINCT));
 }
 
 } // namespace duckdb

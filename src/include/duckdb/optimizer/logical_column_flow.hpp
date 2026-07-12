@@ -101,6 +101,14 @@ public:
 	static bool ExpressionCopiesBinding(LogicalOperator &op, const Expression &expr, const ColumnBinding &source,
 	                                    idx_t depth = 0);
 
+	//! Plan and then expose a hidden binding. Recoverable failure never mutates
+	//! the input plan; all required path and projection-map checks happen first.
+	static bool FindVisibleBindingForSource(LogicalOperator &op, const ColumnBinding &source,
+	                                       ColumnBinding &visible);
+	static bool FindHiddenBindingBarrier(LogicalOperator &op, const ColumnBinding &source, string &barrier);
+	static bool MakeBindingVisible(unique_ptr<LogicalOperator> &op, const ColumnBinding &source,
+	                              ColumnBinding &visible);
+
 	static string HiddenBindingBarrierHint();
 	static string FormatHiddenBindingBarrierError(const string &hidden_binding, const string &barrier);
 	static string FormatHiddenBindingExposeError(const string &hidden_bindings, LogicalOperatorType type,
