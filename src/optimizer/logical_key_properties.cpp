@@ -10,6 +10,7 @@
 
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
 #include "duckdb/common/unordered_set.hpp"
+#include "duckdb/optimizer/declared_scan_identity.hpp"
 #include "duckdb/optimizer/logical_column_flow_policy.hpp"
 #include "duckdb/parser/constraints/not_null_constraint.hpp"
 #include "duckdb/parser/constraints/unique_constraint.hpp"
@@ -29,7 +30,8 @@ namespace {
 //! EQUALITY keys use ordinary SQL equality, where NULL never matches NULL.
 enum class LogicalKeyMode : uint8_t { STRICT, EQUALITY };
 
-bool LogicalKeyCanProve(LogicalOperator &op, const vector<ColumnBinding> &bindings, LogicalKeyMode mode);
+bool LogicalKeyCanProve(ClientContext &context, LogicalOperator &op, const vector<ColumnBinding> &bindings,
+                        LogicalKeyMode mode);
 
 bool LogicalKeyContainsBinding(const vector<ColumnBinding> &bindings, const ColumnBinding &binding) {
 	for (auto &candidate : bindings) {
@@ -60,8 +62,7 @@ void LogicalKeyAppendUnique(vector<ColumnBinding> &bindings, const ColumnBinding
 	}
 }
 
-bool LogicalGetHasUniqueConstraint(LogicalGet &get, const vector<ColumnBinding> &source_bindings,
-	                               LogicalKeyMode mode) {
+bool LogicalGetHasUniqueConstraint(LogicalGet &get, const vector<ColumnBinding> &source_bindings, LogicalKeyMode mode) {
 	auto table = get.GetTable();
 	if (!table) {
 		return false;
@@ -154,7 +155,7 @@ bool LogicalJoinNullExtendsChild(JoinType join_type, idx_t child_idx) {
 	return true;
 }
 
-bool LogicalComparisonJoinPreservesChild(LogicalOperator &op, idx_t child_idx) {
+bool LogicalComparisonJoinPreservesChild(ClientContext &context, LogicalOperator &op, idx_t child_idx) {
 	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op.children.size() != 2 || child_idx >= 2) {
 		return false;
 	}
@@ -177,12 +178,13 @@ bool LogicalComparisonJoinPreservesChild(LogicalOperator &op, idx_t child_idx) {
 			LogicalKeyAppendUnique(other_keys, left);
 		}
 	}
-	return !other_keys.empty() && LogicalKeyCanProve(*op.children[other_idx], other_keys, LogicalKeyMode::EQUALITY);
+	return !other_keys.empty() &&
+	       LogicalKeyCanProve(context, *op.children[other_idx], other_keys, LogicalKeyMode::EQUALITY);
 }
 
-bool LogicalJoinPreservesChildKey(LogicalOperator &op, idx_t child_idx, const vector<ColumnBinding> &child_bindings,
-	                              LogicalKeyMode mode) {
-	if (!LogicalKeyCanProve(*op.children[child_idx], child_bindings, mode)) {
+bool LogicalJoinPreservesChildKey(ClientContext &context, LogicalOperator &op, idx_t child_idx,
+                                  const vector<ColumnBinding> &child_bindings, LogicalKeyMode mode) {
+	if (!LogicalKeyCanProve(context, *op.children[child_idx], child_bindings, mode)) {
 		return false;
 	}
 	auto &join = op.Cast<LogicalJoin>();
@@ -193,10 +195,11 @@ bool LogicalJoinPreservesChildKey(LogicalOperator &op, idx_t child_idx, const ve
 		return false;
 	}
 	return !ColumnFlowJoinCanFanOutChild(op.type, join.join_type, child_idx) ||
-	       LogicalComparisonJoinPreservesChild(op, child_idx);
+	       LogicalComparisonJoinPreservesChild(context, op, child_idx);
 }
 
-bool LogicalJoinCanProveKey(LogicalOperator &op, const vector<ColumnBinding> &bindings, LogicalKeyMode mode) {
+bool LogicalJoinCanProveKey(ClientContext &context, LogicalOperator &op, const vector<ColumnBinding> &bindings,
+                            LogicalKeyMode mode) {
 	if (op.children.size() != 2) {
 		return false;
 	}
@@ -217,15 +220,15 @@ bool LogicalJoinCanProveKey(LogicalOperator &op, const vector<ColumnBinding> &bi
 	// Cross-child functional dependencies are deliberately not inferred.
 	for (idx_t child_idx = 0; child_idx < 2; child_idx++) {
 		if (!child_bindings[child_idx].empty() &&
-		    LogicalJoinPreservesChildKey(op, child_idx, child_bindings[child_idx], mode)) {
+		    LogicalJoinPreservesChildKey(context, op, child_idx, child_bindings[child_idx], mode)) {
 			return true;
 		}
 	}
 	return false;
 }
 
-bool LogicalProjectionCanProveKey(LogicalProjection &projection, const vector<ColumnBinding> &bindings,
-	                              LogicalKeyMode mode) {
+bool LogicalProjectionCanProveKey(ClientContext &context, LogicalProjection &projection,
+                                  const vector<ColumnBinding> &bindings, LogicalKeyMode mode) {
 	if (projection.children.size() != 1) {
 		return false;
 	}
@@ -238,10 +241,11 @@ bool LogicalProjectionCanProveKey(LogicalProjection &projection, const vector<Co
 			LogicalKeyAppendUnique(child_bindings, expr.Cast<BoundColumnRefExpression>().Binding());
 		}
 	}
-	return !child_bindings.empty() && LogicalKeyCanProve(*projection.children[0], child_bindings, mode);
+	return !child_bindings.empty() && LogicalKeyCanProve(context, *projection.children[0], child_bindings, mode);
 }
 
-bool LogicalWindowCanProveKey(LogicalWindow &window, const vector<ColumnBinding> &bindings, LogicalKeyMode mode) {
+bool LogicalWindowCanProveKey(ClientContext &context, LogicalWindow &window, const vector<ColumnBinding> &bindings,
+                              LogicalKeyMode mode) {
 	if (window.children.size() != 1) {
 		return false;
 	}
@@ -251,36 +255,43 @@ bool LogicalWindowCanProveKey(LogicalWindow &window, const vector<ColumnBinding>
 			LogicalKeyAppendUnique(child_bindings, binding);
 		}
 	}
-	return !child_bindings.empty() && LogicalKeyCanProve(*window.children[0], child_bindings, mode);
+	return !child_bindings.empty() && LogicalKeyCanProve(context, *window.children[0], child_bindings, mode);
 }
 
-bool LogicalKeyCanProve(LogicalOperator &op, const vector<ColumnBinding> &bindings, LogicalKeyMode mode) {
+bool LogicalKeyCanProve(ClientContext &context, LogicalOperator &op, const vector<ColumnBinding> &bindings,
+                        LogicalKeyMode mode) {
 	if (bindings.empty() || !LogicalKeyOutputsBindings(op, bindings)) {
 		return false;
 	}
 	switch (op.type) {
-	case LogicalOperatorType::LOGICAL_GET:
-		return LogicalGetHasUniqueConstraint(op.Cast<LogicalGet>(), bindings, mode);
+	case LogicalOperatorType::LOGICAL_GET: {
+		auto &get = op.Cast<LogicalGet>();
+		if (LogicalGetHasUniqueConstraint(get, bindings, mode)) {
+			return true;
+		}
+		auto identity = DeclaredScanIdentity::TryGet(context, get);
+		return identity && identity->CoversBindings(get, bindings);
+	}
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		return LogicalAggregateGroupsAreKey(op.Cast<LogicalAggregate>(), bindings);
 	case LogicalOperatorType::LOGICAL_PROJECTION:
-		return LogicalProjectionCanProveKey(op.Cast<LogicalProjection>(), bindings, mode);
+		return LogicalProjectionCanProveKey(context, op.Cast<LogicalProjection>(), bindings, mode);
 	case LogicalOperatorType::LOGICAL_WINDOW:
-		return LogicalWindowCanProveKey(op.Cast<LogicalWindow>(), bindings, mode);
+		return LogicalWindowCanProveKey(context, op.Cast<LogicalWindow>(), bindings, mode);
 	case LogicalOperatorType::LOGICAL_FILTER:
 	case LogicalOperatorType::LOGICAL_LIMIT:
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 	case LogicalOperatorType::LOGICAL_TOP_N:
 	case LogicalOperatorType::LOGICAL_SAMPLE:
 	case LogicalOperatorType::LOGICAL_DISTINCT:
-		return op.children.size() == 1 && LogicalKeyCanProve(*op.children[0], bindings, mode);
+		return op.children.size() == 1 && LogicalKeyCanProve(context, *op.children[0], bindings, mode);
 	case LogicalOperatorType::LOGICAL_JOIN:
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 	case LogicalOperatorType::LOGICAL_ASOF_JOIN:
 	case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
-		return LogicalJoinCanProveKey(op, bindings, mode);
+		return LogicalJoinCanProveKey(context, op, bindings, mode);
 	default:
 		// UNNEST, set operations, cross products, CTE materialization, and
 		// unclassified operators deliberately terminate the proof.
@@ -290,12 +301,14 @@ bool LogicalKeyCanProve(LogicalOperator &op, const vector<ColumnBinding> &bindin
 
 } // namespace
 
-bool LogicalColumnFlow::CanProveStrictKey(LogicalOperator &op, const vector<ColumnBinding> &bindings) {
-	return LogicalKeyCanProve(op, bindings, LogicalKeyMode::STRICT);
+bool LogicalColumnFlow::CanProveStrictKey(ClientContext &context, LogicalOperator &op,
+                                          const vector<ColumnBinding> &bindings) {
+	return LogicalKeyCanProve(context, op, bindings, LogicalKeyMode::STRICT);
 }
 
-bool LogicalColumnFlow::CanProveEqualityKey(LogicalOperator &op, const vector<ColumnBinding> &bindings) {
-	return LogicalKeyCanProve(op, bindings, LogicalKeyMode::EQUALITY);
+bool LogicalColumnFlow::CanProveEqualityKey(ClientContext &context, LogicalOperator &op,
+                                            const vector<ColumnBinding> &bindings) {
+	return LogicalKeyCanProve(context, op, bindings, LogicalKeyMode::EQUALITY);
 }
 
 } // namespace duckdb

@@ -18,6 +18,7 @@ namespace duckdb {
 
 class LogicalOperator;
 class Expression;
+class ClientContext;
 
 //! A binding plus the stable metadata needed when set-operation copies have
 //! replaced its original table index.
@@ -80,10 +81,10 @@ public:
 	//! Try to prove that no two output rows have equal values for every binding,
 	//! with NULLs treated as equal. GROUP BY requires this key semantics. False
 	//! means unproven.
-	static bool CanProveStrictKey(LogicalOperator &op, const vector<ColumnBinding> &bindings);
+	static bool CanProveStrictKey(ClientContext &context, LogicalOperator &op, const vector<ColumnBinding> &bindings);
 	//! Try to prove the weaker key used by ordinary equality joins, where NULL
 	//! never matches NULL. False means unproven.
-	static bool CanProveEqualityKey(LogicalOperator &op, const vector<ColumnBinding> &bindings);
+	static bool CanProveEqualityKey(ClientContext &context, LogicalOperator &op, const vector<ColumnBinding> &bindings);
 
 	//! Inspect and remap bound expressions after a rewrite changes the visible
 	//! binding space.
@@ -111,16 +112,15 @@ public:
 
 	//! Plan and then expose a hidden binding. Recoverable failure never mutates
 	//! the input plan; all required path and projection-map checks happen first.
-	static bool FindVisibleBindingForSource(LogicalOperator &op, const ColumnBinding &source,
-	                                       ColumnBinding &visible);
+	static bool FindVisibleBindingForSource(LogicalOperator &op, const ColumnBinding &source, ColumnBinding &visible);
 	static bool FindHiddenBindingBarrier(LogicalOperator &op, const ColumnBinding &source, string &barrier);
 	static bool MakeBindingVisible(unique_ptr<LogicalOperator> &op, const ColumnBinding &source,
-	                              ColumnBinding &visible);
+	                               ColumnBinding &visible);
 	//! Expose a binding set as one transaction. A recoverable failure rolls back
 	//! every projection-map, projection-expression, and scan-column append.
 	//! The visible result preserves source order, including duplicates.
 	static bool MakeBindingsVisible(unique_ptr<LogicalOperator> &op, const vector<ColumnBinding> &sources,
-	                               vector<ColumnBinding> &visible);
+	                                vector<ColumnBinding> &visible);
 
 	static string HiddenBindingBarrierHint();
 	static string FormatHiddenBindingBarrierError(const string &hidden_binding, const string &barrier);

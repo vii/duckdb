@@ -1,14 +1,38 @@
 #include "catch.hpp"
 
 #include "duckdb.hpp"
+#include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/optimizer/logical_column_flow.hpp"
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/planner.hpp"
 
 namespace duckdb {
 
 namespace {
+
+vector<column_t> CompositeKeyIdentityColumns(ClientContext &, optional_ptr<FunctionData>) {
+	return {MultiFileReader::COLUMN_IDENTIFIER_FILE_INDEX, MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER};
+}
+
+unique_ptr<LogicalGet> MakeDeclaredKeyGet(TableIndex table_index) {
+	TableFunction function(Identifier("declared_key_test"), {}, nullptr);
+	function.get_row_id_columns = CompositeKeyIdentityColumns;
+	virtual_column_map_t virtual_columns;
+	virtual_columns.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_INDEX,
+	                        TableColumn(Identifier("file_index"), LogicalType::UBIGINT));
+	virtual_columns.emplace(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER,
+	                        TableColumn(Identifier("file_row_number"), LogicalType::BIGINT));
+	auto get =
+	    make_uniq<LogicalGet>(table_index, std::move(function), nullptr, vector<LogicalType> {LogicalType::INTEGER},
+	                          vector<Identifier> {Identifier("payload")}, std::move(virtual_columns));
+	get->AddColumnId(MultiFileReader::COLUMN_IDENTIFIER_FILE_INDEX);
+	get->AddColumnId(MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER);
+	get->AddColumnId(0);
+	get->ResolveOperatorTypes();
+	return get;
+}
 
 unique_ptr<LogicalOperator> PlanKeyQuery(Connection &con, const string &sql) {
 	Parser parser;
@@ -20,7 +44,7 @@ unique_ptr<LogicalOperator> PlanKeyQuery(Connection &con, const string &sql) {
 }
 
 bool CanProvePlannedKey(Connection &con, const string &sql, const vector<idx_t> &output_indexes,
-	                    bool equality_key = false) {
+                        bool equality_key = false) {
 	auto plan = PlanKeyQuery(con, sql);
 	auto outputs = plan->GetColumnBindings();
 	vector<ColumnBinding> bindings;
@@ -29,9 +53,9 @@ bool CanProvePlannedKey(Connection &con, const string &sql, const vector<idx_t> 
 		bindings.push_back(outputs[output_index]);
 	}
 	if (equality_key) {
-		return LogicalColumnFlow::CanProveEqualityKey(*plan, bindings);
+		return LogicalColumnFlow::CanProveEqualityKey(*con.context, *plan, bindings);
 	}
-	return LogicalColumnFlow::CanProveStrictKey(*plan, bindings);
+	return LogicalColumnFlow::CanProveStrictKey(*con.context, *plan, bindings);
 }
 
 LogicalOperator *FindKeyOperator(LogicalOperator &op, LogicalOperatorType type) {
@@ -48,6 +72,42 @@ LogicalOperator *FindKeyOperator(LogicalOperator &op, LogicalOperatorType type) 
 }
 
 } // namespace
+
+TEST_CASE("Declared composite scan identities are strict logical keys", "[optimizer][column_flow][keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto get = MakeDeclaredKeyGet(TableIndex(200));
+	auto first = ColumnBinding(TableIndex(200), ProjectionIndex(0));
+	auto second = ColumnBinding(TableIndex(200), ProjectionIndex(1));
+	auto payload = ColumnBinding(TableIndex(200), ProjectionIndex(2));
+
+	REQUIRE(LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {first, second}));
+	REQUIRE(LogicalColumnFlow::CanProveEqualityKey(*con.context, *get, {second, first}));
+	REQUIRE(LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {payload, second, first}));
+	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {first}));
+	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {second}));
+	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {first, first}));
+	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {payload}));
+
+	get->projection_ids = {ProjectionIndex(0), ProjectionIndex(2)};
+	get->ResolveOperatorTypes();
+	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {first, second}));
+
+	auto other = MakeDeclaredKeyGet(TableIndex(201));
+	auto other_second = ColumnBinding(TableIndex(201), ProjectionIndex(1));
+	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {first, other_second}));
+}
+
+TEST_CASE("Only declared scan identities participate in scan key proofs", "[optimizer][column_flow][keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE declared_key_source(i INTEGER)"));
+
+	con.context->transaction.BeginTransaction();
+	REQUIRE(CanProvePlannedKey(con, "SELECT rowid FROM declared_key_source", {0}));
+	REQUIRE(!CanProvePlannedKey(con, "SELECT range FROM range(10)", {0}));
+	con.context->transaction.Commit();
+}
 
 TEST_CASE("Logical key proofs distinguish SQL NULL semantics", "[optimizer][column_flow][keys]") {
 	DuckDB db(nullptr);
@@ -111,9 +171,9 @@ TEST_CASE("Logical aggregate groups form a strict key", "[optimizer][column_flow
 	REQUIRE(!CanProvePlannedKey(con, grouped, {0}));
 	REQUIRE(!CanProvePlannedKey(con, grouped, {0, 2}));
 	REQUIRE(!CanProvePlannedKey(con,
-	                           "SELECT a, b, count(*) FROM aggregate_source "
-	                           "GROUP BY GROUPING SETS ((a, b), (a))",
-	                           {0, 1}));
+	                            "SELECT a, b, count(*) FROM aggregate_source "
+	                            "GROUP BY GROUPING SETS ((a, b), (a))",
+	                            {0, 1}));
 	con.context->transaction.Commit();
 }
 
@@ -126,35 +186,31 @@ TEST_CASE("Logical key proofs account for join fanout and NULL extension", "[opt
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE join_many(id INTEGER, value INTEGER)"));
 
 	con.context->transaction.BeginTransaction();
-	REQUIRE(CanProvePlannedKey(
-	    con, "SELECT l.id FROM join_left l JOIN join_nullable_unique r ON l.id = r.id", {0}));
+	REQUIRE(CanProvePlannedKey(con, "SELECT l.id FROM join_left l JOIN join_nullable_unique r ON l.id = r.id", {0}));
 	REQUIRE(!CanProvePlannedKey(con, "SELECT l.id FROM join_left l JOIN join_many r ON l.id = r.id", {0}));
-	REQUIRE(CanProvePlannedKey(con,
-	                          "SELECT l.id, r.value FROM join_left l JOIN join_nullable_unique r ON l.id = r.id",
-	                          {0, 1}));
-	REQUIRE(CanProvePlannedKey(
-	    con, "SELECT l.id FROM join_left l LEFT JOIN join_strict_unique r ON l.id = r.id", {0}));
-	REQUIRE(!CanProvePlannedKey(
-	    con, "SELECT r.id FROM join_left l LEFT JOIN join_strict_unique r ON l.id = r.id", {0}));
-	REQUIRE(CanProvePlannedKey(
-	    con, "SELECT r.id FROM join_left l LEFT JOIN join_strict_unique r ON l.id = r.id", {0}, true));
-	REQUIRE(!CanProvePlannedKey(
-	    con, "SELECT l.id FROM join_left l RIGHT JOIN join_strict_unique r ON l.id = r.id", {0}));
-	REQUIRE(CanProvePlannedKey(
-	    con, "SELECT l.id FROM join_left l RIGHT JOIN join_strict_unique r ON l.id = r.id", {0}, true));
-	REQUIRE(!CanProvePlannedKey(
-	    con, "SELECT l.id FROM join_left l FULL JOIN join_strict_unique r ON l.id = r.id", {0}));
-	REQUIRE(!CanProvePlannedKey(
-	    con, "SELECT r.id FROM join_left l FULL JOIN join_strict_unique r ON l.id = r.id", {0}));
-	REQUIRE(!CanProvePlannedKey(
-	    con, "SELECT l.id FROM join_left l JOIN join_strict_unique r ON l.id + 1 = r.id", {0}));
+	REQUIRE(CanProvePlannedKey(con, "SELECT l.id, r.value FROM join_left l JOIN join_nullable_unique r ON l.id = r.id",
+	                           {0, 1}));
+	REQUIRE(CanProvePlannedKey(con, "SELECT l.id FROM join_left l LEFT JOIN join_strict_unique r ON l.id = r.id", {0}));
+	REQUIRE(
+	    !CanProvePlannedKey(con, "SELECT r.id FROM join_left l LEFT JOIN join_strict_unique r ON l.id = r.id", {0}));
+	REQUIRE(CanProvePlannedKey(con, "SELECT r.id FROM join_left l LEFT JOIN join_strict_unique r ON l.id = r.id", {0},
+	                           true));
+	REQUIRE(
+	    !CanProvePlannedKey(con, "SELECT l.id FROM join_left l RIGHT JOIN join_strict_unique r ON l.id = r.id", {0}));
+	REQUIRE(CanProvePlannedKey(con, "SELECT l.id FROM join_left l RIGHT JOIN join_strict_unique r ON l.id = r.id", {0},
+	                           true));
+	REQUIRE(
+	    !CanProvePlannedKey(con, "SELECT l.id FROM join_left l FULL JOIN join_strict_unique r ON l.id = r.id", {0}));
+	REQUIRE(
+	    !CanProvePlannedKey(con, "SELECT r.id FROM join_left l FULL JOIN join_strict_unique r ON l.id = r.id", {0}));
+	REQUIRE(!CanProvePlannedKey(con, "SELECT l.id FROM join_left l JOIN join_strict_unique r ON l.id + 1 = r.id", {0}));
 
 	auto semi = PlanKeyQuery(con, "SELECT l.id FROM join_left l SEMI JOIN join_strict_unique r ON l.id = r.id");
 	auto join = FindKeyOperator(*semi, LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
 	REQUIRE(join);
 	REQUIRE(join->children.size() == 2);
 	auto hidden_rhs = join->children[1]->GetColumnBindings()[0];
-	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*join, {hidden_rhs}));
+	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *join, {hidden_rhs}));
 
 	auto projected =
 	    PlanKeyQuery(con, "SELECT l.id, l.value FROM join_left l JOIN join_strict_unique r ON l.id = r.id");
@@ -163,15 +219,15 @@ TEST_CASE("Logical key proofs account for join fanout and NULL extension", "[opt
 	auto &comparison = projected_join->Cast<LogicalComparisonJoin>();
 	auto hidden_lhs = comparison.children[0]->GetColumnBindings()[0];
 	comparison.left_projection_map = {ProjectionIndex(1)};
-	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(comparison, {hidden_lhs}));
+	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, comparison, {hidden_lhs}));
 
 	comparison.left_projection_map.clear();
 	comparison.join_type = JoinType::SINGLE;
 	auto single_rhs = comparison.children[1]->GetColumnBindings()[0];
-	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(comparison, {single_rhs}));
-	REQUIRE(LogicalColumnFlow::CanProveEqualityKey(comparison, {single_rhs}));
+	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, comparison, {single_rhs}));
+	REQUIRE(LogicalColumnFlow::CanProveEqualityKey(*con.context, comparison, {single_rhs}));
 	comparison.join_type = JoinType::INVALID;
-	REQUIRE(!LogicalColumnFlow::CanProveEqualityKey(comparison, {hidden_lhs}));
+	REQUIRE(!LogicalColumnFlow::CanProveEqualityKey(*con.context, comparison, {hidden_lhs}));
 	con.context->transaction.Commit();
 }
 
