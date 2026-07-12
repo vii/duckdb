@@ -161,6 +161,7 @@
 #include "duckdb/optimizer/build_probe_side_optimizer.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/optimizer/join_order/relation_statistics_helper.hpp"
+#include "duckdb/optimizer/logical_column_flow_policy.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
 #include "duckdb/parallel/async_result.hpp"
 #include "duckdb/parallel/interrupt.hpp"
@@ -1237,6 +1238,49 @@ const char* EnumUtil::ToChars<ColumnDataScanProperties>(ColumnDataScanProperties
 template<>
 ColumnDataScanProperties EnumUtil::FromString<ColumnDataScanProperties>(const char *value) {
 	return static_cast<ColumnDataScanProperties>(StringUtil::StringToEnum(GetColumnDataScanPropertiesValues(), 3, "ColumnDataScanProperties", value));
+}
+
+const StringUtil::EnumStringLiteral *GetColumnFlowChildBindingFlowValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ColumnFlowChildBindingFlow::NONE), "NONE" },
+		{ static_cast<uint32_t>(ColumnFlowChildBindingFlow::FIRST_CHILD), "FIRST_CHILD" },
+		{ static_cast<uint32_t>(ColumnFlowChildBindingFlow::ALL_CHILDREN), "ALL_CHILDREN" },
+		{ static_cast<uint32_t>(ColumnFlowChildBindingFlow::PROJECTED_JOIN), "PROJECTED_JOIN" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ColumnFlowChildBindingFlow>(ColumnFlowChildBindingFlow value) {
+	return StringUtil::EnumToString(GetColumnFlowChildBindingFlowValues(), 4, "ColumnFlowChildBindingFlow", static_cast<uint32_t>(value));
+}
+
+template<>
+ColumnFlowChildBindingFlow EnumUtil::FromString<ColumnFlowChildBindingFlow>(const char *value) {
+	return static_cast<ColumnFlowChildBindingFlow>(StringUtil::StringToEnum(GetColumnFlowChildBindingFlowValues(), 4, "ColumnFlowChildBindingFlow", value));
+}
+
+const StringUtil::EnumStringLiteral *GetColumnFlowFanoutPolicyValues() {
+	static constexpr StringUtil::EnumStringLiteral values[] {
+		{ static_cast<uint32_t>(ColumnFlowFanoutPolicy::NONE), "NONE" },
+		{ static_cast<uint32_t>(ColumnFlowFanoutPolicy::PASSTHROUGH_FIRST_CHILD), "PASSTHROUGH_FIRST_CHILD" },
+		{ static_cast<uint32_t>(ColumnFlowFanoutPolicy::JOIN), "JOIN" },
+		{ static_cast<uint32_t>(ColumnFlowFanoutPolicy::POSITIONAL_JOIN), "POSITIONAL_JOIN" },
+		{ static_cast<uint32_t>(ColumnFlowFanoutPolicy::ALWAYS), "ALWAYS" },
+		{ static_cast<uint32_t>(ColumnFlowFanoutPolicy::SET_OPERATION), "SET_OPERATION" },
+		{ static_cast<uint32_t>(ColumnFlowFanoutPolicy::CONSERVATIVE), "CONSERVATIVE" }
+	};
+	return values;
+}
+
+template<>
+const char* EnumUtil::ToChars<ColumnFlowFanoutPolicy>(ColumnFlowFanoutPolicy value) {
+	return StringUtil::EnumToString(GetColumnFlowFanoutPolicyValues(), 7, "ColumnFlowFanoutPolicy", static_cast<uint32_t>(value));
+}
+
+template<>
+ColumnFlowFanoutPolicy EnumUtil::FromString<ColumnFlowFanoutPolicy>(const char *value) {
+	return static_cast<ColumnFlowFanoutPolicy>(StringUtil::StringToEnum(GetColumnFlowFanoutPolicyValues(), 7, "ColumnFlowFanoutPolicy", value));
 }
 
 const StringUtil::EnumStringLiteral *GetColumnIndexTypeValues() {

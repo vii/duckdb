@@ -132,6 +132,10 @@ enum class ColumnDataAllocatorType : uint8_t;
 
 enum class ColumnDataScanProperties : uint8_t;
 
+enum class ColumnFlowChildBindingFlow : uint8_t;
+
+enum class ColumnFlowFanoutPolicy : uint8_t;
+
 enum class ColumnIndexType : uint8_t;
 
 enum class ColumnSegmentType : uint8_t;
@@ -728,6 +732,12 @@ const char* EnumUtil::ToChars<ColumnDataAllocatorType>(ColumnDataAllocatorType v
 
 template<>
 const char* EnumUtil::ToChars<ColumnDataScanProperties>(ColumnDataScanProperties value);
+
+template<>
+const char* EnumUtil::ToChars<ColumnFlowChildBindingFlow>(ColumnFlowChildBindingFlow value);
+
+template<>
+const char* EnumUtil::ToChars<ColumnFlowFanoutPolicy>(ColumnFlowFanoutPolicy value);
 
 template<>
 const char* EnumUtil::ToChars<ColumnIndexType>(ColumnIndexType value);
@@ -1548,6 +1558,12 @@ ColumnDataAllocatorType EnumUtil::FromString<ColumnDataAllocatorType>(const char
 
 template<>
 ColumnDataScanProperties EnumUtil::FromString<ColumnDataScanProperties>(const char *value);
+
+template<>
+ColumnFlowChildBindingFlow EnumUtil::FromString<ColumnFlowChildBindingFlow>(const char *value);
+
+template<>
+ColumnFlowFanoutPolicy EnumUtil::FromString<ColumnFlowFanoutPolicy>(const char *value);
 
 template<>
 ColumnIndexType EnumUtil::FromString<ColumnIndexType>(const char *value);
