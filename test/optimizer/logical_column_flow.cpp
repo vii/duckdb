@@ -98,4 +98,82 @@ TEST_CASE("Logical column flow classifies set and correlated subtrees", "[optimi
 	REQUIRE(LogicalColumnFlow::OperatorIsCorrelated(LogicalOperatorType::LOGICAL_DEPENDENT_JOIN));
 }
 
+TEST_CASE("Logical column flow traces copies to their definition boundary", "[optimizer][column_flow]") {
+	auto source_index = TableIndex(50);
+	auto first_index = TableIndex(51);
+	auto second_index = TableIndex(52);
+
+	vector<unique_ptr<Expression>> first_expressions;
+	first_expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>("first_copy", LogicalType::INTEGER, SourceBinding(source_index)));
+	auto first = make_uniq<LogicalProjection>(first_index, std::move(first_expressions));
+	first->children.push_back(MakeColumnSource(source_index, 42));
+
+	vector<unique_ptr<Expression>> second_expressions;
+	second_expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>("second_copy", LogicalType::INTEGER, SourceBinding(first_index)));
+	auto second = make_uniq<LogicalProjection>(second_index, std::move(second_expressions));
+	second->children.push_back(std::move(first));
+
+	ColumnBinding source;
+	REQUIRE(LogicalColumnFlow::TraceBindingLineage(*second, SourceBinding(second_index), source));
+	REQUIRE(source == SourceBinding(source_index));
+
+	vector<unique_ptr<Expression>> definition_expressions;
+	definition_expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
+	auto definition = make_uniq<LogicalProjection>(TableIndex(53), std::move(definition_expressions));
+	definition->children.push_back(std::move(second));
+	REQUIRE(LogicalColumnFlow::TraceBindingLineage(*definition, SourceBinding(TableIndex(53)), source));
+	REQUIRE(source == SourceBinding(TableIndex(53)));
+
+	vector<unique_ptr<Expression>> malformed_expressions;
+	malformed_expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>("dangling", LogicalType::INTEGER, SourceBinding(source_index)));
+	LogicalProjection malformed(TableIndex(54), std::move(malformed_expressions));
+	REQUIRE(!LogicalColumnFlow::TraceBindingLineage(malformed, SourceBinding(TableIndex(54)), source));
+}
+
+TEST_CASE("Logical column flow remaps expression bindings atomically", "[optimizer][column_flow]") {
+	auto source = SourceBinding(TableIndex(60));
+	auto replacement = ColumnBinding(TableIndex(61), ProjectionIndex(3));
+	auto expression = make_uniq<BoundColumnRefExpression>("revenue", LogicalType::BIGINT, source);
+
+	vector<ColumnBinding> bindings;
+	LogicalColumnFlow::CollectExpressionBindings(*expression, bindings);
+	LogicalColumnFlow::CollectExpressionBindings(*expression, bindings);
+	REQUIRE(bindings == vector<ColumnBinding> {source});
+
+	vector<LogicalColumnFlowBinding> infos;
+	LogicalColumnFlow::CollectExpressionBindingInfos(*expression, infos);
+	REQUIRE(infos.size() == 1);
+	REQUIRE(infos[0].Binding() == source);
+	REQUIRE(infos[0].Name() == "revenue");
+	REQUIRE(infos[0].Type() == LogicalType::BIGINT);
+
+	LogicalColumnFlow::BindingMap remap;
+	remap[source.table_index][source.column_index] = replacement;
+	auto copy = LogicalColumnFlow::CopyWithRemappedBindings(*expression, remap);
+	REQUIRE(LogicalColumnFlow::ExpressionIsColumnRefTo(*expression, source));
+	REQUIRE(LogicalColumnFlow::ExpressionIsColumnRefTo(*copy, replacement));
+
+	bindings.push_back(replacement);
+	LogicalColumnFlow::RemapCollectedBindings(bindings, remap);
+	REQUIRE(bindings == vector<ColumnBinding> {replacement});
+	REQUIRE(LogicalColumnFlow::RemapBinding(SourceBinding(TableIndex(99)), remap) == SourceBinding(TableIndex(99)));
+}
+
+TEST_CASE("Logical column flow resolves output types and definitions", "[optimizer][column_flow]") {
+	auto source_index = TableIndex(70);
+	auto source = MakeColumnSource(source_index, 42);
+	LogicalType output_type;
+	REQUIRE(LogicalColumnFlow::GetOutputBindingType(*source, SourceBinding(source_index), output_type));
+	REQUIRE(output_type == LogicalType::INTEGER);
+	REQUIRE(!LogicalColumnFlow::GetOutputBindingType(*source, ColumnBinding(source_index, ProjectionIndex(1)),
+	                                                output_type));
+
+	auto resolved = LogicalColumnFlow::ResolveBinding(SourceBinding(source_index), *source);
+	REQUIRE(resolved);
+	REQUIRE(resolved->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT);
+}
+
 } // namespace duckdb
