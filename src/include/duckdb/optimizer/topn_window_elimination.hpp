@@ -15,6 +15,7 @@
 
 namespace duckdb {
 class ClientContext;
+class DeclaredScanIdentity;
 
 enum class TopNPayloadType { SINGLE_COLUMN, STRUCT_PACK };
 
@@ -68,9 +69,10 @@ private:
 	                                                           vector<unique_ptr<Expression>> &aggregate_payload);
 
 	// Semi-join reduction methods
-	unique_ptr<LogicalOperator> TryPrepareLateMaterialization(const LogicalWindow &window,
+	unique_ptr<LogicalOperator> TryPrepareLateMaterialization(LogicalWindow &window,
 	                                                          vector<unique_ptr<Expression>> &args);
-	unique_ptr<LogicalOperator> ConstructLHS(LogicalGet &rhs, vector<ProjectionIndex> &projections) const;
+	unique_ptr<LogicalOperator> ConstructLHS(LogicalGet &rhs, vector<ProjectionIndex> &projections,
+	                                         const DeclaredScanIdentity &rhs_identity) const;
 	static unique_ptr<LogicalOperator> ConstructJoin(unique_ptr<LogicalOperator> lhs, unique_ptr<LogicalOperator> rhs,
 	                                                 idx_t rhs_rowid_idx,
 	                                                 const TopNWindowEliminationParameters &params);

@@ -21,6 +21,7 @@ add_library_unity(
   cse_optimizer.cpp
   cte_filter_pusher.cpp
   cte_inlining.cpp
+  declared_scan_identity.cpp
   deliminator.cpp
   expression_heuristics.cpp
   expression_rewriter.cpp

@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/topn_window_elimination.hpp"
+#include "duckdb/optimizer/declared_scan_identity.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
@@ -1061,16 +1062,8 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 		return false;
 	}
 	auto &logical_get = op.get().Cast<LogicalGet>();
-	if (!logical_get.function.late_materialization || !logical_get.function.get_row_id_columns) {
+	if (!logical_get.function.late_materialization) {
 		return false;
-	}
-
-	const auto rowid_column_idxs = logical_get.function.get_row_id_columns(context, logical_get.bind_data.get());
-	for (const auto &col_idx : rowid_column_idxs) {
-		auto entry = logical_get.virtual_columns.find(col_idx);
-		if (entry == logical_get.virtual_columns.end()) {
-			return false;
-		}
 	}
 	// Check if we need the projection map
 	for (idx_t i = 0; i < projections.size(); i++) {
@@ -1084,7 +1077,7 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 	return true;
 }
 
-unique_ptr<LogicalOperator> TopNWindowElimination::TryPrepareLateMaterialization(const LogicalWindow &window,
+unique_ptr<LogicalOperator> TopNWindowElimination::TryPrepareLateMaterialization(LogicalWindow &window,
                                                                                  vector<unique_ptr<Expression>> &args) {
 	vector<ProjectionIndex> lhs_projections;
 	vector<reference<LogicalOperator>> stack;
@@ -1095,98 +1088,35 @@ unique_ptr<LogicalOperator> TopNWindowElimination::TryPrepareLateMaterialization
 
 	D_ASSERT(stack.back().get().type == LogicalOperatorType::LOGICAL_GET);
 	auto &rhs_get = stack.back().get().Cast<LogicalGet>();
-	auto lhs = ConstructLHS(rhs_get, lhs_projections);
-
-	const auto rhs_rowid_column_idxs = rhs_get.function.get_row_id_columns(context, rhs_get.bind_data.get());
-	if (rhs_rowid_column_idxs.size() >= args.size()) {
+	auto identity = DeclaredScanIdentity::TryGet(context, rhs_get);
+	if (!identity || identity->ColumnIds().size() >= args.size()) {
 		// Only use late materializtion if we can reduce the number of args
 		return nullptr;
 	}
-
-	vector<TableColumn> rhs_rowid_columns;
-	for (const auto &col_idx : rhs_rowid_column_idxs) {
-		rhs_rowid_columns.push_back(rhs_get.virtual_columns[col_idx]);
+	vector<ColumnBinding> rhs_rowid_bindings;
+	if (!DeclaredScanIdentityProjector::EnsureVisible(window.children[0], rhs_get, *identity, rhs_rowid_bindings)) {
+		throw InternalException("Failed to expose a declared scan identity through a Top-N plan");
 	}
-	auto rhs_rowid_idxs =
-	    LateMaterializationHelper::GetOrInsertRowIds(rhs_get, rhs_rowid_column_idxs, rhs_rowid_columns);
-
-	// Add rowid column to the operators on the right-hand side
-	TableIndex last_table_idx = rhs_get.table_index;
-
-	// Add rowid projections to the query tree on the right-hand side
-	for (auto stack_it = std::next(stack.rbegin()); stack_it != stack.rend(); ++stack_it) {
-		auto &op = stack_it->get();
-
-		switch (op.type) {
-		case LogicalOperatorType::LOGICAL_PROJECTION: {
-			for (idx_t i = 0; i < rhs_rowid_columns.size(); i++) {
-				auto &rowid_column = rhs_rowid_columns[i];
-				op.expressions.push_back(make_uniq<BoundColumnRefExpression>(
-				    rowid_column.name, rowid_column.type, ColumnBinding {last_table_idx, rhs_rowid_idxs[i]}));
-				rhs_rowid_idxs[i] = ProjectionIndex(op.expressions.size() - 1);
-			}
-			last_table_idx = op.GetTableIndex()[0];
-			break;
-		}
-		case LogicalOperatorType::LOGICAL_FILTER: {
-			if (op.HasProjectionMap()) {
-				auto &filter = op.Cast<LogicalFilter>();
-				for (const auto rowid_idx : rhs_rowid_idxs) {
-					//	The rowid_idx is the index into the rhs_get.column_ids,
-					//	not the index of the rhs_get schema.
-					auto schema_idx = rowid_idx;
-					if (last_table_idx == rhs_get.table_index && !rhs_get.projection_ids.empty()) {
-						for (schema_idx = ProjectionIndex(0); schema_idx < rhs_get.projection_ids.size();
-						     ++schema_idx) {
-							if (rhs_get.projection_ids[schema_idx] == rowid_idx) {
-								break;
-							}
-						}
-					}
-					filter.projection_map.push_back(schema_idx);
-				}
-			}
-			break;
-		}
-		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
-			if (op.HasProjectionMap()) {
-				auto &join = op.Cast<LogicalComparisonJoin>();
-				auto &op_child = std::prev(stack_it)->get();
-
-				auto &projection_map = RefersToSameObject(op_child, *join.children[0]) ? join.left_projection_map
-				                                                                       : join.right_projection_map;
-				for (const auto rowid_idx : rhs_rowid_idxs) {
-					projection_map.push_back(rowid_idx);
-				}
-			}
-			break;
-		}
-		default:
-			throw InternalException("Unsupported operator in late materialization right-hand side.");
-		}
-	}
+	auto lhs = ConstructLHS(rhs_get, lhs_projections, *identity);
 
 	// Change args to project rowid
 	args.clear();
-	for (idx_t i = 0; i < rhs_rowid_columns.size(); i++) {
-		args.push_back(make_uniq<BoundColumnRefExpression>(rhs_rowid_columns[i].name, rhs_rowid_columns[i].type,
-		                                                   ColumnBinding {last_table_idx, rhs_rowid_idxs[i]}));
+	for (idx_t i = 0; i < identity->Columns().size(); i++) {
+		args.push_back(make_uniq<BoundColumnRefExpression>(identity->Columns()[i].name, identity->Columns()[i].type,
+		                                                   rhs_rowid_bindings[i]));
 	}
 
 	return lhs;
 }
 
-unique_ptr<LogicalOperator> TopNWindowElimination::ConstructLHS(LogicalGet &rhs,
-                                                                vector<ProjectionIndex> &projections) const {
+unique_ptr<LogicalOperator> TopNWindowElimination::ConstructLHS(LogicalGet &rhs, vector<ProjectionIndex> &projections,
+                                                                const DeclaredScanIdentity &rhs_identity) const {
 	auto lhs_get = LateMaterializationHelper::CreateLHSGet(rhs, optimizer.binder);
-	const auto lhs_rowid_column_idxs = lhs_get->function.get_row_id_columns(context, lhs_get->bind_data.get());
-	vector<TableColumn> lhs_rowid_columns;
-	for (const auto &col_idx : lhs_rowid_column_idxs) {
-		lhs_rowid_columns.push_back(rhs.virtual_columns[col_idx]);
+	auto lhs_identity = DeclaredScanIdentity::TryGet(context, *lhs_get);
+	if (!lhs_identity || !rhs_identity.HasSameDeclaration(*lhs_identity)) {
+		throw InternalException("Equivalent Top-N scan did not preserve its declared identity");
 	}
-
-	const auto lhs_rowid_idxs =
-	    LateMaterializationHelper::GetOrInsertRowIds(*lhs_get, lhs_rowid_column_idxs, lhs_rowid_columns);
+	const auto lhs_rowid_idxs = DeclaredScanIdentityProjector::EnsureProjected(*lhs_get, *lhs_identity);
 
 	if (!projections.empty()) {
 		for (auto rowid_idx : lhs_rowid_idxs) {

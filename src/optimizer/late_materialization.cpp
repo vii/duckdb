@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/late_materialization.hpp"
 
+#include "duckdb/optimizer/declared_scan_identity.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/optimizer/late_materialization_helper.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -25,54 +26,20 @@ LateMaterialization::LateMaterialization(Optimizer &optimizer) : optimizer(optim
 	max_row_count = Settings::Get<LateMaterializationMaxRowsSetting>(optimizer.context);
 }
 
-vector<ColumnBinding> LateMaterialization::ConstructRHS(unique_ptr<LogicalOperator> &op) {
-	// traverse down until we reach the LogicalGet
-	vector<reference<LogicalOperator>> stack;
+vector<ColumnBinding> LateMaterialization::ConstructRHS(unique_ptr<LogicalOperator> &op,
+                                                        const DeclaredScanIdentity &identity) {
+	// Traverse down until we reach the LogicalGet.
 	reference<LogicalOperator> child = *op->children[0];
 	while (child.get().type != LogicalOperatorType::LOGICAL_GET) {
-		stack.push_back(child);
 		D_ASSERT(child.get().children.size() == 1);
 		child = *child.get().children[0];
 	}
-	// we have reached the logical get - now we need to push the row-id column (if it is not yet projected out)
+	// Project the complete scan identity, then use the generic transactional
+	// visibility path to carry every component through filters and projections.
 	auto &get = child.get().Cast<LogicalGet>();
-	auto row_id_indexes = LateMaterializationHelper::GetOrInsertRowIds(get, row_id_column_ids, row_id_columns);
-	idx_t column_count = get.projection_ids.empty() ? get.GetColumnIds().size() : get.projection_ids.size();
-	D_ASSERT(column_count == get.GetColumnBindings().size());
-
-	// the row id has been projected - now project it up the stack
 	vector<ColumnBinding> row_id_bindings;
-	for (auto &row_id_index : row_id_indexes) {
-		row_id_bindings.emplace_back(get.table_index, row_id_index);
-	}
-	for (idx_t i = stack.size(); i > 0; i--) {
-		auto &op = stack[i - 1].get();
-		switch (op.type) {
-		case LogicalOperatorType::LOGICAL_PROJECTION: {
-			auto &proj = op.Cast<LogicalProjection>();
-			// push projection of the row-id columns
-			for (idx_t r_idx = 0; r_idx < row_id_columns.size(); r_idx++) {
-				auto &r_col = row_id_columns[r_idx];
-				auto row_id_ref = make_uniq<BoundColumnRefExpression>(r_col.name, r_col.type, row_id_bindings[r_idx]);
-				auto row_id_proj = ColumnBinding::PushExpression(proj.expressions, std::move(row_id_ref));
-				// modify the row-id-binding to the new projection
-				row_id_bindings[r_idx] = ColumnBinding(proj.table_index, row_id_proj);
-			}
-			column_count = proj.expressions.size();
-			break;
-		}
-		case LogicalOperatorType::LOGICAL_FILTER: {
-			auto &filter = op.Cast<LogicalFilter>();
-			// column bindings pass-through this operator as-is UNLESS the filter has a projection map
-			if (filter.HasProjectionMap()) {
-				// if the filter has a projection map, we need to project the new column
-				filter.projection_map.emplace_back(column_count - 1);
-			}
-			break;
-		}
-		default:
-			throw InternalException("Unsupported logical operator in LateMaterialization::ConstructRHS");
-		}
+	if (!DeclaredScanIdentityProjector::EnsureVisible(op->children[0], get, identity, row_id_bindings)) {
+		throw InternalException("Failed to expose a declared scan identity through a late-materialization plan");
 	}
 	return row_id_bindings;
 }
@@ -233,20 +200,9 @@ bool LateMaterialization::TryLateMaterialization(unique_ptr<LogicalOperator> &op
 		// the sample scan is already fast and creating a semi-join would duplicate the full table scan
 		return false;
 	}
-	if (!get.function.get_row_id_columns) {
-		throw InternalException("Function supports late materialization but not get_row_id_columns");
-	}
-	row_id_column_ids = get.function.get_row_id_columns(optimizer.context, get.bind_data.get());
-	if (row_id_column_ids.empty()) {
-		throw InternalException("Row Id Columns must not be empty");
-	}
-	row_id_columns.clear();
-	for (auto &col_id : row_id_column_ids) {
-		auto entry = get.virtual_columns.find(col_id);
-		if (entry == get.virtual_columns.end()) {
-			throw InternalException("Row id column id not found in virtual column list");
-		}
-		row_id_columns.push_back(entry->second);
+	auto identity = DeclaredScanIdentity::TryGet(optimizer.context, get);
+	if (!identity) {
+		return false;
 	}
 	// we benefit from late materialization
 	// we need to transform this plan into a semi-join with the row-id
@@ -258,7 +214,11 @@ bool LateMaterialization::TryLateMaterialization(unique_ptr<LogicalOperator> &op
 	auto &lhs_get = *lhs;
 	auto lhs_index = lhs_get.table_index;
 	auto lhs_columns = lhs_get.GetColumnIds().size();
-	auto lhs_row_indexes = LateMaterializationHelper::GetOrInsertRowIds(lhs_get, row_id_column_ids, row_id_columns);
+	auto lhs_identity = DeclaredScanIdentity::TryGet(optimizer.context, lhs_get);
+	if (!lhs_identity || !identity->HasSameDeclaration(*lhs_identity)) {
+		throw InternalException("Equivalent late-materialization scan did not preserve its declared identity");
+	}
+	auto lhs_row_indexes = DeclaredScanIdentityProjector::EnsureProjected(lhs_get, *lhs_identity);
 	vector<ColumnBinding> lhs_bindings;
 	for (auto &lhs_row_index : lhs_row_indexes) {
 		lhs_bindings.emplace_back(lhs_index, lhs_row_index);
@@ -300,8 +260,8 @@ bool LateMaterialization::TryLateMaterialization(unique_ptr<LogicalOperator> &op
 		}
 	} else {
 		// for limit/sample we order by row-id
-		for (idx_t r_idx = 0; r_idx < row_id_columns.size(); r_idx++) {
-			auto &row_id_col = row_id_columns[r_idx];
+		for (idx_t r_idx = 0; r_idx < identity->Columns().size(); r_idx++) {
+			auto &row_id_col = identity->Columns()[r_idx];
 			auto row_id_expr =
 			    make_uniq<BoundColumnRefExpression>(row_id_col.name, row_id_col.type, lhs_bindings[r_idx]);
 			final_orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST, std::move(row_id_expr));
@@ -312,7 +272,7 @@ bool LateMaterialization::TryLateMaterialization(unique_ptr<LogicalOperator> &op
 	// this is essentially the old pipeline, but with the `rowid` column added
 	// note that the purpose of this optimization is to remove columns from the RHS
 	// we don't do that here yet though - we do this in a later step using the RemoveUnusedColumns optimizer
-	auto rhs_bindings = ConstructRHS(op);
+	auto rhs_bindings = ConstructRHS(op, *identity);
 
 	// the final table index emitted must be the table index of the original operator
 	// this ensures any upstream operators that refer to the original get will keep on referring to the correct columns
@@ -333,8 +293,8 @@ bool LateMaterialization::TryLateMaterialization(unique_ptr<LogicalOperator> &op
 	join->children.push_back(std::move(lhs));
 	join->children.push_back(std::move(op));
 
-	for (idx_t r_idx = 0; r_idx < row_id_columns.size(); r_idx++) {
-		auto &row_id_col = row_id_columns[r_idx];
+	for (idx_t r_idx = 0; r_idx < identity->Columns().size(); r_idx++) {
+		auto &row_id_col = identity->Columns()[r_idx];
 		JoinCondition condition(
 		    make_uniq<BoundColumnRefExpression>(row_id_col.name, row_id_col.type, lhs_bindings[r_idx]),
 		    make_uniq<BoundColumnRefExpression>(row_id_col.name, row_id_col.type, rhs_bindings[r_idx]),

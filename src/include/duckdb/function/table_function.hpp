@@ -497,7 +497,9 @@ public:
 	table_function_get_partition_stats_t get_partition_stats;
 	//! (Optional) returns a list of virtual columns emitted by the table function
 	table_function_get_virtual_columns_t get_virtual_columns;
-	//! (Optional) returns a list of row id columns
+	//! (Optional) returns the complete non-empty ordered tuple of virtual columns
+	//! that are non-NULL and jointly unique for every leaf-scan row. Values must
+	//! remain stable across equivalent copies of the same bound scan
 	table_function_get_row_id_columns get_row_id_columns;
 	//! (Optional) sets the order to scan the row groups in
 	table_function_set_scan_order set_scan_order;
