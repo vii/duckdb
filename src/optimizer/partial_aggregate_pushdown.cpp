@@ -4,9 +4,8 @@
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/types/value.hpp"
-#include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/function/function_binder.hpp"
-#include "duckdb/function/scalar/generic_common.hpp"
+#include "duckdb/optimizer/aggregate_state_pipeline.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -381,21 +380,17 @@ static bool PassesLowerGroupHeuristic(const PartialAggregatePushdownInfo &info) 
 static bool BindPushdownAggregates(ClientContext &context, LogicalAggregate &aggr, TableIndex lower_aggregate_index,
                                    vector<unique_ptr<Expression>> &lower_aggregates,
                                    vector<unique_ptr<Expression>> &upper_aggregates) {
-	auto combine_function = CombineAggrFun::GetFunction();
-	FunctionBinder function_binder(context);
-
 	for (idx_t i = 0; i < aggr.expressions.size(); i++) {
-		auto aggregate_copy = unique_ptr_cast<Expression, BoundAggregateExpression>(aggr.expressions[i]->Copy());
-		auto lower_aggregate = ExportAggregateFunction::Bind(std::move(aggregate_copy));
-		auto lower_type = lower_aggregate->GetReturnType();
-		if (!lower_type.IsAggregateState()) {
+		auto pipeline = AggregateStatePipeline::Build(aggr.expressions[i]->Cast<BoundAggregateExpression>());
+		if (!pipeline.HasAggregateState()) {
 			return false;
 		}
+		auto lower_type = pipeline.StateType();
+		auto lower_aggregate = pipeline.TakeProducer();
 
-		vector<unique_ptr<Expression>> arguments;
 		auto lower_binding = ColumnBinding(lower_aggregate_index, ProjectionIndex(i));
-		arguments.push_back(make_uniq<BoundColumnRefExpression>(lower_type, lower_binding));
-		auto upper_aggregate = function_binder.BindAggregateFunction(combine_function, std::move(arguments));
+		auto state = make_uniq<BoundColumnRefExpression>(lower_type, lower_binding);
+		auto upper_aggregate = AggregateStatePipeline::BindCombine(context, std::move(state));
 		if (!upper_aggregate->GetReturnType().IsAggregateState()) {
 			return false;
 		}
@@ -569,23 +564,6 @@ static unique_ptr<BoundAggregateExpression> DEBindAggregate(ClientContext &conte
 	return function_binder.BindAggregateFunction(func, std::move(children));
 }
 
-static unique_ptr<BoundAggregateExpression> DEBindCombineAggr(ClientContext &context,
-                                                              vector<unique_ptr<Expression>> children) {
-	auto functions = CombineAggrFun::GetFunctions();
-	vector<LogicalType> types;
-	for (auto &child : children) {
-		types.push_back(child->GetReturnType());
-	}
-	ErrorData error;
-	FunctionBinder function_binder(context);
-	auto best = function_binder.BindFunction(functions.name, functions, types, error);
-	if (!best.IsValid()) {
-		return nullptr;
-	}
-	auto &func = functions.GetFunctionByOffset(best.GetIndex());
-	return function_binder.BindAggregateFunction(func, std::move(children));
-}
-
 struct DoubleEagerHeuristics {
 	static constexpr idx_t MIN_COLLAPSE = 2;
 };
@@ -702,12 +680,12 @@ static bool DEBuildLowerSides(Optimizer &optimizer, const LogicalAggregate &aggr
 
 	// Per-side exported states for each measured aggregate.
 	for (auto &de : aggregates) {
-		auto aggregate_copy =
-		    unique_ptr_cast<Expression, BoundAggregateExpression>(aggr.expressions[de.aggregate_pos]->Copy());
-		auto partial = ExportAggregateFunction::Bind(std::move(aggregate_copy));
-		if (!partial->GetReturnType().IsAggregateState()) {
+		auto pipeline =
+		    AggregateStatePipeline::Build(aggr.expressions[de.aggregate_pos]->Cast<BoundAggregateExpression>());
+		if (!pipeline.HasAggregateState()) {
 			return false;
 		}
+		auto partial = pipeline.TakeProducer();
 		de.partial_pos = sides[de.side].aggregates.size();
 		sides[de.side].aggregates.push_back(std::move(partial));
 	}
@@ -769,10 +747,8 @@ static bool DECreateUpperAggregates(Optimizer &optimizer, const vector<DoubleEag
 		return make_uniq<BoundColumnRefExpression>(cnt_type[s], cnt_binding[s]);
 	};
 	for (auto &de : aggregates) {
-		vector<unique_ptr<Expression>> arg;
-		arg.push_back(partial_ref(de));
-		arg.push_back(cnt_ref(1 - de.side));
-		auto upper = DEBindCombineAggr(optimizer.context, std::move(arg));
+		auto upper = AggregateStatePipeline::TryBindRepeatedCombine(
+		    optimizer.context, partial_ref(de), cnt_ref(1 - de.side));
 		if (!upper) {
 			return false;
 		}
@@ -870,7 +846,7 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 	auto projection =
 	    BuildFinalProjection(optimizer, aggr, std::move(upper_aggr), replacement_map,
 	                         [&](idx_t j, unique_ptr<Expression> ref) -> unique_ptr<Expression> {
-		                         auto finalized = optimizer.BindScalarFunction("finalize", std::move(ref));
+		                         auto finalized = AggregateStatePipeline::BindFinalize(optimizer.context, std::move(ref));
 		                         if (finalized->GetReturnType() != aggregates[j].return_type) {
 			                         return BoundCastExpression::AddCastToType(optimizer.context, std::move(finalized),
 			                                                                   aggregates[j].return_type);
@@ -992,7 +968,7 @@ bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> 
 	auto final_projection =
 	    BuildFinalProjection(optimizer, *aggr, std::move(upper_aggr), replacement_map,
 	                         [&](idx_t j, unique_ptr<Expression> ref) -> unique_ptr<Expression> {
-		                         auto finalized = optimizer.BindScalarFunction("finalize", std::move(ref));
+		                         auto finalized = AggregateStatePipeline::BindFinalize(optimizer.context, std::move(ref));
 		                         if (finalized->GetReturnType() != aggr->expressions[j]->GetReturnType()) {
 			                         return nullptr; // state does not round-trip back to the original type
 		                         }

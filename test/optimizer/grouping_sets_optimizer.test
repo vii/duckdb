@@ -114,6 +114,34 @@ NULL	bread	NULL
 NULL	NULL	13
 NULL	NULL	NULL
 
+# Constant aggregate parameters are encoded in the exported state type and
+# must survive every combine/finalize level of the cascade.
+statement ok
+CREATE TABLE state_params(g INTEGER, v VARCHAR);
+
+statement ok
+INSERT INTO state_params VALUES (1, 'a'), (1, 'b'), (2, 'c');
+
+query II
+EXPLAIN SELECT g, string_agg(v, '|') FROM state_params GROUP BY ROLLUP(g);
+----
+physical_plan	<REGEX>:.*CTE.*
+
+query I
+SELECT count(*)
+FROM (
+	SELECT g, string_agg(v, '|') AS state_value
+	FROM state_params
+	GROUP BY ROLLUP(g)
+) aggregates
+WHERE CASE
+	WHEN g = 1 THEN list_sort(string_split(state_value, '|')) <> ['a', 'b']
+	WHEN g = 2 THEN list_sort(string_split(state_value, '|')) <> ['c']
+	ELSE list_sort(string_split(state_value, '|')) <> ['a', 'b', 'c']
+END;
+----
+0
+
 # expressions as groups
 query III
 SELECT UPPER(region), product || '!', SUM(amount) FROM sales GROUP BY ROLLUP(UPPER(region), product || '!') ORDER BY ALL;

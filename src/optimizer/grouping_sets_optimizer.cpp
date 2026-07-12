@@ -2,9 +2,7 @@
 
 #include "duckdb/common/algorithm.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/function/aggregate/distributive_functions.hpp"
-#include "duckdb/function/function_binder.hpp"
-#include "duckdb/function/scalar/generic_common.hpp"
+#include "duckdb/optimizer/aggregate_state_pipeline.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -121,8 +119,6 @@ bool GroupingSetsOptimizer::TryRewriteGroupingSets(unique_ptr<LogicalOperator> &
 	const idx_t aggregate_count = aggr.expressions.size();
 
 	// build the per-level aggregates
-	auto combine_function = CombineAggrFun::GetFunction();
-	FunctionBinder function_binder(optimizer.context);
 	vector<LogicalType> state_types;
 	for (idx_t level_idx = 0; level_idx < levels.size(); level_idx++) {
 		auto &level = levels[level_idx];
@@ -138,13 +134,12 @@ bool GroupingSetsOptimizer::TryRewriteGroupingSets(unique_ptr<LogicalOperator> &
 			}
 			// bind the aggregates
 			for (auto &expr : aggr.expressions) {
-				auto aggregate_copy = unique_ptr_cast<Expression, BoundAggregateExpression>(expr->Copy());
-				auto export_aggregate = ExportAggregateFunction::Bind(std::move(aggregate_copy));
-				if (!export_aggregate->GetReturnType().IsAggregateState()) {
+				auto pipeline = AggregateStatePipeline::Build(expr->Cast<BoundAggregateExpression>());
+				if (!pipeline.HasAggregateState()) {
 					return false;
 				}
-				state_types.push_back(export_aggregate->GetReturnType());
-				level_aggregates.push_back(std::move(export_aggregate));
+				state_types.push_back(pipeline.StateType());
+				level_aggregates.push_back(pipeline.TakeProducer());
 			}
 		} else {
 			// coarser levels combine the aggregate states of their source level
@@ -161,10 +156,10 @@ bool GroupingSetsOptimizer::TryRewriteGroupingSets(unique_ptr<LogicalOperator> &
 			}
 			for (idx_t aggr_idx = 0; aggr_idx < aggregate_count; aggr_idx++) {
 				const auto state_pos = source_set.size() + aggr_idx;
-				vector<unique_ptr<Expression>> arguments;
-				arguments.push_back(make_uniq<BoundColumnRefExpression>(
-				    state_types[aggr_idx], ColumnBinding(cte_ref_index, ProjectionIndex(state_pos))));
-				auto combine_aggregate = function_binder.BindAggregateFunction(combine_function, std::move(arguments));
+				auto state = make_uniq<BoundColumnRefExpression>(
+				    state_types[aggr_idx], ColumnBinding(cte_ref_index, ProjectionIndex(state_pos)));
+				auto combine_aggregate =
+				    AggregateStatePipeline::BindCombine(optimizer.context, std::move(state));
 				if (combine_aggregate->GetReturnType() != state_types[aggr_idx]) {
 					return false;
 				}
@@ -238,7 +233,7 @@ bool GroupingSetsOptimizer::TryRewriteGroupingSets(unique_ptr<LogicalOperator> &
 		for (idx_t aggr_idx = 0; aggr_idx < aggregate_count; aggr_idx++) {
 			auto state_ref = make_uniq<BoundColumnRefExpression>(state_types[aggr_idx],
 			                                                     GetBranchBinding(grouping_set.size() + aggr_idx));
-			auto finalize_expr = optimizer.BindScalarFunction("finalize", std::move(state_ref));
+			auto finalize_expr = AggregateStatePipeline::BindFinalize(optimizer.context, std::move(state_ref));
 			if (finalize_expr->GetReturnType() != aggr.expressions[aggr_idx]->GetReturnType()) {
 				return false;
 			}
