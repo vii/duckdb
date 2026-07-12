@@ -37,22 +37,104 @@ bool ColumnVisibilitySubtreeReferencesBinding(LogicalOperator &op, const ColumnB
 	return LogicalColumnFlow::TryCanFanOutBinding(op, binding, can_fan_out);
 }
 
-void ColumnVisibilityAppendProjectionIndex(vector<ProjectionIndex> &projection_map, idx_t index) {
+enum class ColumnVisibilityUndoAction : uint8_t {
+	GET_COLUMNS,
+	GET_PROJECTION,
+	PROJECTION_EXPRESSIONS,
+	FILTER_PROJECTION,
+	ORDER_PROJECTION,
+	JOIN_LEFT_PROJECTION,
+	JOIN_RIGHT_PROJECTION
+};
+
+struct ColumnVisibilityUndoEntry {
+	reference<LogicalOperator> op;
+	ColumnVisibilityUndoAction action;
+	idx_t old_size;
+};
+
+struct ColumnVisibilityTypeSnapshot {
+	reference<LogicalOperator> op;
+	vector<LogicalType> types;
+};
+
+class ColumnVisibilityUndoLog {
+public:
+	void Record(LogicalOperator &op, ColumnVisibilityUndoAction action, idx_t old_size) {
+		entries.push_back({op, action, old_size});
+	}
+
+	void Prepare(LogicalOperator &op) {
+		type_snapshots.push_back({op, op.types});
+		if (op.type == LogicalOperatorType::LOGICAL_GET && op.Cast<LogicalGet>().GetColumnIds().empty()) {
+			Record(op, ColumnVisibilityUndoAction::GET_COLUMNS, 0);
+		}
+		for (auto &child : op.children) {
+			Prepare(*child);
+		}
+	}
+
+	void Rollback() {
+		for (idx_t i = entries.size(); i > 0; i--) {
+			auto &entry = entries[i - 1];
+			auto &op = entry.op.get();
+			switch (entry.action) {
+			case ColumnVisibilityUndoAction::GET_COLUMNS:
+				op.Cast<LogicalGet>().GetMutableColumnIds().resize(entry.old_size);
+				break;
+			case ColumnVisibilityUndoAction::GET_PROJECTION:
+				op.Cast<LogicalGet>().projection_ids.resize(entry.old_size);
+				break;
+			case ColumnVisibilityUndoAction::PROJECTION_EXPRESSIONS:
+				op.Cast<LogicalProjection>().expressions.resize(entry.old_size);
+				break;
+			case ColumnVisibilityUndoAction::FILTER_PROJECTION:
+				op.Cast<LogicalFilter>().projection_map.resize(entry.old_size);
+				break;
+			case ColumnVisibilityUndoAction::ORDER_PROJECTION:
+				op.Cast<LogicalOrder>().projection_map.resize(entry.old_size);
+				break;
+			case ColumnVisibilityUndoAction::JOIN_LEFT_PROJECTION:
+				op.Cast<LogicalJoin>().left_projection_map.resize(entry.old_size);
+				break;
+			case ColumnVisibilityUndoAction::JOIN_RIGHT_PROJECTION:
+				op.Cast<LogicalJoin>().right_projection_map.resize(entry.old_size);
+				break;
+			}
+		}
+		for (auto &snapshot : type_snapshots) {
+			snapshot.op.get().types = std::move(snapshot.types);
+		}
+		entries.clear();
+		type_snapshots.clear();
+	}
+
+private:
+	vector<ColumnVisibilityUndoEntry> entries;
+	vector<ColumnVisibilityTypeSnapshot> type_snapshots;
+};
+
+void ColumnVisibilityAppendProjectionIndex(LogicalOperator &op, vector<ProjectionIndex> &projection_map,
+	                                       idx_t index, ColumnVisibilityUndoAction action,
+	                                       ColumnVisibilityUndoLog &undo) {
 	for (auto &existing : projection_map) {
 		if (existing == ProjectionIndex(index)) {
 			return;
 		}
 	}
+	undo.Record(op, action, projection_map.size());
 	projection_map.push_back(ProjectionIndex(index));
 }
 
-void ColumnVisibilityExposeGetColumn(LogicalGet &get, idx_t column_idx) {
+void ColumnVisibilityExposeGetColumn(LogicalGet &get, idx_t column_idx, ColumnVisibilityUndoLog &undo) {
 	if (!get.projection_ids.empty()) {
-		ColumnVisibilityAppendProjectionIndex(get.projection_ids, column_idx);
+		ColumnVisibilityAppendProjectionIndex(get, get.projection_ids, column_idx,
+		                                      ColumnVisibilityUndoAction::GET_PROJECTION, undo);
 	}
 }
 
-bool ColumnVisibilityEnsureChildBinding(LogicalOperator &op, idx_t child_idx, const ColumnBinding &child_binding) {
+bool ColumnVisibilityEnsureChildBinding(LogicalOperator &op, idx_t child_idx, const ColumnBinding &child_binding,
+	                                    ColumnVisibilityUndoLog &undo) {
 	if (!op.HasProjectionMap()) {
 		return true;
 	}
@@ -69,13 +151,15 @@ bool ColumnVisibilityEnsureChildBinding(LogicalOperator &op, idx_t child_idx, co
 		if (child_idx != 0) {
 			return false;
 		}
-		ColumnVisibilityAppendProjectionIndex(op.Cast<LogicalFilter>().projection_map, child_binding_idx);
+		ColumnVisibilityAppendProjectionIndex(op, op.Cast<LogicalFilter>().projection_map, child_binding_idx,
+		                                      ColumnVisibilityUndoAction::FILTER_PROJECTION, undo);
 		return true;
 	case LogicalOperatorType::LOGICAL_ORDER_BY:
 		if (child_idx != 0) {
 			return false;
 		}
-		ColumnVisibilityAppendProjectionIndex(op.Cast<LogicalOrder>().projection_map, child_binding_idx);
+		ColumnVisibilityAppendProjectionIndex(op, op.Cast<LogicalOrder>().projection_map, child_binding_idx,
+		                                      ColumnVisibilityUndoAction::ORDER_PROJECTION, undo);
 		return true;
 	case LogicalOperatorType::LOGICAL_JOIN:
 	case LogicalOperatorType::LOGICAL_DEPENDENT_JOIN:
@@ -86,13 +170,15 @@ bool ColumnVisibilityEnsureChildBinding(LogicalOperator &op, idx_t child_idx, co
 		auto &join = op.Cast<LogicalJoin>();
 		if (child_idx == 0) {
 			if (!join.left_projection_map.empty()) {
-				ColumnVisibilityAppendProjectionIndex(join.left_projection_map, child_binding_idx);
+				ColumnVisibilityAppendProjectionIndex(op, join.left_projection_map, child_binding_idx,
+				                                      ColumnVisibilityUndoAction::JOIN_LEFT_PROJECTION, undo);
 			}
 			return true;
 		}
 		if (child_idx == 1) {
 			if (!join.right_projection_map.empty()) {
-				ColumnVisibilityAppendProjectionIndex(join.right_projection_map, child_binding_idx);
+				ColumnVisibilityAppendProjectionIndex(op, join.right_projection_map, child_binding_idx,
+				                                      ColumnVisibilityUndoAction::JOIN_RIGHT_PROJECTION, undo);
 			}
 			return true;
 		}
@@ -119,18 +205,21 @@ struct ColumnVisibilityPlan {
 bool PlanColumnVisibility(LogicalOperator &op, const ColumnBinding &source, ColumnVisibilityPlan &plan);
 
 bool PlanExistingColumnVisibility(LogicalOperator &op, const ColumnBinding &source, ColumnVisibilityPlan &plan) {
-	ColumnBinding visible;
-	if (!LogicalColumnFlow::FindVisibleBindingForSource(op, source, visible)) {
-		return false;
+	auto bindings = op.GetColumnBindings();
+	if (bindings.size() != op.types.size()) {
+		throw InternalException("Column visibility expected %s to have one type per output binding",
+		                        LogicalOperatorToString(op.type));
 	}
-	LogicalType type;
-	if (!LogicalColumnFlow::GetOutputBindingType(op, visible, type)) {
-		throw InternalException("Visible binding %s has no output type", visible.ToString());
+	for (idx_t i = 0; i < bindings.size(); i++) {
+		if (bindings[i] != source) {
+			continue;
+		}
+		plan.action = ColumnVisibilityAction::EXISTING;
+		plan.visible = source;
+		plan.type = op.types[i];
+		return true;
 	}
-	plan.action = ColumnVisibilityAction::EXISTING;
-	plan.visible = visible;
-	plan.type = std::move(type);
-	return true;
+	return false;
 }
 
 bool PlanGetColumnVisibility(LogicalGet &get, const ColumnBinding &source, ColumnVisibilityPlan &plan) {
@@ -217,28 +306,34 @@ bool PlanColumnVisibility(LogicalOperator &op, const ColumnBinding &source, Colu
 	return matches == 1;
 }
 
-void ApplyColumnVisibilityPlan(unique_ptr<LogicalOperator> &op, ColumnVisibilityPlan &plan) {
+void ApplyColumnVisibilityPlan(unique_ptr<LogicalOperator> &op, ColumnVisibilityPlan &plan,
+	                           ColumnVisibilityUndoLog &undo) {
 	switch (plan.action) {
 	case ColumnVisibilityAction::EXISTING:
 		return;
 	case ColumnVisibilityAction::EXPOSE_GET: {
 		auto &get = op->Cast<LogicalGet>();
 		if (plan.append_get_column) {
+			undo.Record(get, ColumnVisibilityUndoAction::GET_COLUMNS, get.GetColumnIds().size());
 			get.GetMutableColumnIds().emplace_back(plan.get_source_column);
 		}
-		ColumnVisibilityExposeGetColumn(get, plan.get_column_idx);
+		ColumnVisibilityExposeGetColumn(get, plan.get_column_idx, undo);
 		return;
 	}
-	case ColumnVisibilityAction::APPEND_PROJECTION:
+	case ColumnVisibilityAction::APPEND_PROJECTION: {
 		D_ASSERT(plan.child && plan.child_idx == 0 && op->type == LogicalOperatorType::LOGICAL_PROJECTION);
-		ApplyColumnVisibilityPlan(op->children[0], *plan.child);
-		op->Cast<LogicalProjection>().expressions.push_back(
+		ApplyColumnVisibilityPlan(op->children[0], *plan.child, undo);
+		auto &projection = op->Cast<LogicalProjection>();
+		undo.Record(projection, ColumnVisibilityUndoAction::PROJECTION_EXPRESSIONS,
+		            projection.expressions.size());
+		projection.expressions.push_back(
 		    make_uniq<BoundColumnRefExpression>(plan.type, plan.child->visible));
 		return;
+	}
 	case ColumnVisibilityAction::PROPAGATE_CHILD:
 		D_ASSERT(plan.child && plan.child_idx < op->children.size());
-		ApplyColumnVisibilityPlan(op->children[plan.child_idx], *plan.child);
-		if (!ColumnVisibilityEnsureChildBinding(*op, plan.child_idx, plan.child->visible)) {
+		ApplyColumnVisibilityPlan(op->children[plan.child_idx], *plan.child, undo);
+		if (!ColumnVisibilityEnsureChildBinding(*op, plan.child_idx, plan.child->visible, undo)) {
 			throw InternalException("Column visibility plan became invalid while updating logical operator %s",
 			                        LogicalOperatorToString(op->type));
 		}
@@ -285,14 +380,68 @@ bool LogicalColumnFlow::FindHiddenBindingBarrier(LogicalOperator &op, const Colu
 
 bool LogicalColumnFlow::MakeBindingVisible(unique_ptr<LogicalOperator> &op, const ColumnBinding &source,
 	                                       ColumnBinding &visible) {
-	ColumnVisibilityPlan plan;
-	if (!PlanColumnVisibility(*op, source, plan)) {
+	vector<ColumnBinding> visible_bindings;
+	if (!MakeBindingsVisible(op, {source}, visible_bindings)) {
 		visible = ColumnBinding();
 		return false;
 	}
-	ApplyColumnVisibilityPlan(op, plan);
-	visible = plan.visible;
+	D_ASSERT(visible_bindings.size() == 1);
+	visible = visible_bindings[0];
 	return true;
+}
+
+bool LogicalColumnFlow::MakeBindingsVisible(unique_ptr<LogicalOperator> &op,
+	                                         const vector<ColumnBinding> &sources,
+	                                         vector<ColumnBinding> &visible) {
+	auto requested_sources = sources;
+	visible.clear();
+	if (requested_sources.empty()) {
+		return true;
+	}
+	vector<ColumnBinding> unique_sources;
+	vector<idx_t> requested_indexes;
+	for (auto &source : requested_sources) {
+		idx_t source_idx = DConstants::INVALID_INDEX;
+		for (idx_t i = 0; i < unique_sources.size(); i++) {
+			if (unique_sources[i] == source) {
+				source_idx = i;
+				break;
+			}
+		}
+		if (source_idx == DConstants::INVALID_INDEX) {
+			source_idx = unique_sources.size();
+			unique_sources.push_back(source);
+		}
+		requested_indexes.push_back(source_idx);
+	}
+	ColumnVisibilityUndoLog undo;
+	try {
+		undo.Prepare(*op);
+		op->ResolveOperatorTypes();
+		vector<ColumnBinding> unique_visible;
+		unique_visible.reserve(unique_sources.size());
+		for (auto &source : unique_sources) {
+			ColumnVisibilityPlan plan;
+			if (!PlanColumnVisibility(*op, source, plan)) {
+				undo.Rollback();
+				return false;
+			}
+			ApplyColumnVisibilityPlan(op, plan, undo);
+			unique_visible.push_back(plan.visible);
+			op->ResolveOperatorTypes();
+		}
+		vector<ColumnBinding> result;
+		result.reserve(requested_indexes.size());
+		for (auto source_idx : requested_indexes) {
+			result.push_back(unique_visible[source_idx]);
+		}
+		visible = std::move(result);
+		return true;
+	} catch (...) {
+		undo.Rollback();
+		visible.clear();
+		throw;
+	}
 }
 
 } // namespace duckdb

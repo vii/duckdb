@@ -9,6 +9,7 @@
 #include "duckdb/planner/operator/logical_distinct.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 
@@ -28,6 +29,16 @@ unique_ptr<LogicalOperator> MakeTwoColumnSource(TableIndex output_index) {
 	vector<unique_ptr<Expression>> expressions;
 	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
 	expressions.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(2)));
+	auto projection = make_uniq<LogicalProjection>(output_index, std::move(expressions));
+	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(output_index.index + 1000)));
+	return std::move(projection);
+}
+
+unique_ptr<LogicalOperator> MakeThreeColumnSource(TableIndex output_index) {
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(1)));
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(2)));
+	expressions.push_back(make_uniq<BoundConstantExpression>(Value("three")));
 	auto projection = make_uniq<LogicalProjection>(output_index, std::move(expressions));
 	projection->children.push_back(make_uniq<LogicalDummyScan>(TableIndex(output_index.index + 1000)));
 	return std::move(projection);
@@ -217,6 +228,138 @@ TEST_CASE("Hidden binding visibility rejects an unsafe path without mutation", "
 	REQUIRE(!visible.table_index.IsValid());
 	REQUIRE(root->type == LogicalOperatorType::LOGICAL_DISTINCT);
 	REQUIRE(filter_ptr->projection_map == vector<ProjectionIndex> {ProjectionIndex(0)});
+}
+
+TEST_CASE("Hidden binding sets are exposed in source order", "[optimizer][column_flow]") {
+	auto source_index = TableIndex(100);
+	auto filter = make_uniq<LogicalFilter>();
+	filter->projection_map.push_back(ProjectionIndex(0));
+	filter->children.push_back(MakeThreeColumnSource(source_index));
+	unique_ptr<LogicalOperator> root = std::move(filter);
+
+	vector<ColumnBinding> visible;
+	REQUIRE(LogicalColumnFlow::MakeBindingsVisible(
+	    root, {ColumnBinding(source_index, ProjectionIndex(2)), ColumnBinding(source_index, ProjectionIndex(1)),
+	           ColumnBinding(source_index, ProjectionIndex(2))},
+	    visible));
+	REQUIRE(visible == vector<ColumnBinding> {ColumnBinding(source_index, ProjectionIndex(2)),
+	                                         ColumnBinding(source_index, ProjectionIndex(1)),
+	                                         ColumnBinding(source_index, ProjectionIndex(2))});
+	REQUIRE(root->Cast<LogicalFilter>().projection_map ==
+	        vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(2), ProjectionIndex(1)});
+
+	vector<ColumnBinding> aliased {ColumnBinding(source_index, ProjectionIndex(1))};
+	REQUIRE(LogicalColumnFlow::MakeBindingsVisible(root, aliased, aliased));
+	REQUIRE(aliased == vector<ColumnBinding> {ColumnBinding(source_index, ProjectionIndex(1))});
+}
+
+TEST_CASE("Hidden binding set failure rolls back earlier exposure", "[optimizer][column_flow]") {
+	auto left_index = TableIndex(120);
+	auto left_filter = make_uniq<LogicalFilter>();
+	left_filter->projection_map.push_back(ProjectionIndex(0));
+	left_filter->children.push_back(MakeTwoColumnSource(left_index));
+	auto left_filter_ptr = left_filter.get();
+	vector<unique_ptr<Expression>> left_expressions;
+	left_expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(left_index, ProjectionIndex(0))));
+	auto left_projection = make_uniq<LogicalProjection>(TableIndex(122), std::move(left_expressions));
+	left_projection->children.push_back(std::move(left_filter));
+	auto left_projection_ptr = left_projection.get();
+
+	auto right_index = TableIndex(121);
+	auto right_filter = make_uniq<LogicalFilter>();
+	right_filter->projection_map.push_back(ProjectionIndex(0));
+	right_filter->children.push_back(MakeTwoColumnSource(right_index));
+	auto right_filter_ptr = right_filter.get();
+	auto right_distinct = make_uniq<LogicalDistinct>(DistinctType::DISTINCT);
+	right_distinct->children.push_back(std::move(right_filter));
+
+	unique_ptr<LogicalOperator> root =
+	    LogicalCrossProduct::Create(std::move(left_projection), std::move(right_distinct));
+	vector<ColumnBinding> visible;
+	REQUIRE(!LogicalColumnFlow::MakeBindingsVisible(
+	    root, {ColumnBinding(left_index, ProjectionIndex(1)), ColumnBinding(right_index, ProjectionIndex(1))},
+	    visible));
+	REQUIRE(visible.empty());
+	REQUIRE(left_filter_ptr->projection_map == vector<ProjectionIndex> {ProjectionIndex(0)});
+	REQUIRE(left_projection_ptr->expressions.size() == 1);
+	REQUIRE(right_filter_ptr->projection_map == vector<ProjectionIndex> {ProjectionIndex(0)});
+}
+
+TEST_CASE("Hidden binding set failure rolls back scan columns", "[optimizer][column_flow]") {
+	auto get_index = TableIndex(125);
+	TableFunction function(Identifier("visibility_batch_get"), {}, nullptr);
+	virtual_column_map_t virtual_columns;
+	auto get = make_uniq<LogicalGet>(get_index, std::move(function), nullptr,
+	                                 vector<LogicalType> {LogicalType::INTEGER, LogicalType::BIGINT},
+	                                 vector<Identifier> {Identifier("first"), Identifier("second")},
+	                                 std::move(virtual_columns));
+	get->AddColumnId(0);
+	get->projection_ids.push_back(ProjectionIndex(0));
+	auto get_ptr = get.get();
+
+	auto blocked_index = TableIndex(126);
+	auto blocked_filter = make_uniq<LogicalFilter>();
+	blocked_filter->projection_map.push_back(ProjectionIndex(0));
+	blocked_filter->children.push_back(MakeTwoColumnSource(blocked_index));
+	auto blocked_distinct = make_uniq<LogicalDistinct>(DistinctType::DISTINCT);
+	blocked_distinct->children.push_back(std::move(blocked_filter));
+
+	unique_ptr<LogicalOperator> root = LogicalCrossProduct::Create(std::move(get), std::move(blocked_distinct));
+	vector<ColumnBinding> visible;
+	REQUIRE(!LogicalColumnFlow::MakeBindingsVisible(
+	    root, {ColumnBinding(get_index, ProjectionIndex(1)), ColumnBinding(blocked_index, ProjectionIndex(1))},
+	    visible));
+	REQUIRE(visible.empty());
+	REQUIRE(get_ptr->GetColumnIds().size() == 1);
+	REQUIRE(get_ptr->projection_ids == vector<ProjectionIndex> {ProjectionIndex(0)});
+}
+
+TEST_CASE("Hidden binding set failure restores an empty scan", "[optimizer][column_flow]") {
+	auto get_index = TableIndex(127);
+	TableFunction function(Identifier("empty_visibility_batch_get"), {}, nullptr);
+	virtual_column_map_t virtual_columns;
+	auto get = make_uniq<LogicalGet>(get_index, std::move(function), nullptr,
+	                                 vector<LogicalType> {LogicalType::INTEGER, LogicalType::BIGINT},
+	                                 vector<Identifier> {Identifier("first"), Identifier("second")},
+	                                 std::move(virtual_columns));
+	auto get_ptr = get.get();
+
+	auto blocked_index = TableIndex(128);
+	auto blocked_filter = make_uniq<LogicalFilter>();
+	blocked_filter->projection_map.push_back(ProjectionIndex(0));
+	blocked_filter->children.push_back(MakeTwoColumnSource(blocked_index));
+	auto blocked_distinct = make_uniq<LogicalDistinct>(DistinctType::DISTINCT);
+	blocked_distinct->children.push_back(std::move(blocked_filter));
+
+	unique_ptr<LogicalOperator> root = LogicalCrossProduct::Create(std::move(get), std::move(blocked_distinct));
+	vector<ColumnBinding> visible;
+	REQUIRE(!LogicalColumnFlow::MakeBindingsVisible(
+	    root, {ColumnBinding(get_index, ProjectionIndex(1)), ColumnBinding(blocked_index, ProjectionIndex(1))},
+	    visible));
+	REQUIRE(visible.empty());
+	REQUIRE(get_ptr->GetColumnIds().empty());
+	REQUIRE(get_ptr->types.empty());
+}
+
+TEST_CASE("Hidden binding batch allocates distinct projection outputs", "[optimizer][column_flow]") {
+	auto source_index = TableIndex(130);
+	auto projection_index = TableIndex(131);
+	vector<unique_ptr<Expression>> expressions;
+	expressions.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(source_index, ProjectionIndex(0))));
+	auto projection = make_uniq<LogicalProjection>(projection_index, std::move(expressions));
+	projection->children.push_back(MakeThreeColumnSource(source_index));
+	unique_ptr<LogicalOperator> root = std::move(projection);
+
+	vector<ColumnBinding> visible;
+	REQUIRE(LogicalColumnFlow::MakeBindingsVisible(
+	    root, {ColumnBinding(source_index, ProjectionIndex(1)), ColumnBinding(source_index, ProjectionIndex(2))},
+	    visible));
+	REQUIRE(visible == vector<ColumnBinding> {ColumnBinding(projection_index, ProjectionIndex(1)),
+	                                         ColumnBinding(projection_index, ProjectionIndex(2))});
+	REQUIRE(root->Cast<LogicalProjection>().expressions.size() == 3);
+	REQUIRE(root->types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::VARCHAR});
 }
 
 TEST_CASE("Hidden binding barriers are reported before exposure", "[optimizer][column_flow]") {

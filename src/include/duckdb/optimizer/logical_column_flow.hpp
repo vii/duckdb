@@ -116,6 +116,11 @@ public:
 	static bool FindHiddenBindingBarrier(LogicalOperator &op, const ColumnBinding &source, string &barrier);
 	static bool MakeBindingVisible(unique_ptr<LogicalOperator> &op, const ColumnBinding &source,
 	                              ColumnBinding &visible);
+	//! Expose a binding set as one transaction. A recoverable failure rolls back
+	//! every projection-map, projection-expression, and scan-column append.
+	//! The visible result preserves source order, including duplicates.
+	static bool MakeBindingsVisible(unique_ptr<LogicalOperator> &op, const vector<ColumnBinding> &sources,
+	                               vector<ColumnBinding> &visible);
 
 	static string HiddenBindingBarrierHint();
 	static string FormatHiddenBindingBarrierError(const string &hidden_binding, const string &barrier);
