@@ -194,8 +194,7 @@ bool LogicalJoinPreservesChildKey(ClientContext &context, LogicalOperator &op, i
 	if (mode == LogicalKeyMode::STRICT && LogicalJoinNullExtendsChild(join.join_type, child_idx)) {
 		return false;
 	}
-	return !ColumnFlowJoinCanFanOutChild(op.type, join.join_type, child_idx) ||
-	       LogicalComparisonJoinPreservesChild(context, op, child_idx);
+	return LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(context, op, child_idx);
 }
 
 bool LogicalJoinCanProveKey(ClientContext &context, LogicalOperator &op, const vector<ColumnBinding> &bindings,
@@ -309,6 +308,21 @@ bool LogicalColumnFlow::CanProveStrictKey(ClientContext &context, LogicalOperato
 bool LogicalColumnFlow::CanProveEqualityKey(ClientContext &context, LogicalOperator &op,
                                             const vector<ColumnBinding> &bindings) {
 	return LogicalKeyCanProve(context, op, bindings, LogicalKeyMode::EQUALITY);
+}
+
+bool LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(ClientContext &context, LogicalOperator &op, idx_t child_idx) {
+	if (child_idx >= op.children.size() || !OperatorOutputsChildBindings(op, child_idx)) {
+		return false;
+	}
+	if (ColumnFlowGetOperatorPolicy(op.type).Fanout() != ColumnFlowFanoutPolicy::JOIN) {
+		return false;
+	}
+	auto &join = op.Cast<LogicalJoin>();
+	if (join.join_type == JoinType::INVALID) {
+		return false;
+	}
+	return !ColumnFlowJoinCanFanOutChild(op.type, join.join_type, child_idx) ||
+	       LogicalComparisonJoinPreservesChild(context, op, child_idx);
 }
 
 } // namespace duckdb

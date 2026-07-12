@@ -85,6 +85,10 @@ public:
 	//! Try to prove the weaker key used by ordinary equality joins, where NULL
 	//! never matches NULL. False means unproven.
 	static bool CanProveEqualityKey(ClientContext &context, LogicalOperator &op, const vector<ColumnBinding> &bindings);
+	//! Try to prove that each row from `child_idx` can occur at most once in a
+	//! join's output. False means unproven, including non-join operators and
+	//! children whose bindings are not emitted by the join.
+	static bool CanProveJoinDoesNotFanOutChild(ClientContext &context, LogicalOperator &op, idx_t child_idx);
 
 	//! Inspect and remap bound expressions after a rewrite changes the visible
 	//! binding space.

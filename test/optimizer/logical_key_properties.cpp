@@ -71,6 +71,13 @@ LogicalOperator *FindKeyOperator(LogicalOperator &op, LogicalOperatorType type) 
 	return nullptr;
 }
 
+LogicalOperator &FindPlannedComparisonJoin(unique_ptr<LogicalOperator> &plan) {
+	auto join = FindKeyOperator(*plan, LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	REQUIRE(join);
+	REQUIRE(join->children.size() == 2);
+	return *join;
+}
+
 } // namespace
 
 TEST_CASE("Declared composite scan identities are strict logical keys", "[optimizer][column_flow][keys]") {
@@ -184,6 +191,8 @@ TEST_CASE("Logical key proofs account for join fanout and NULL extension", "[opt
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE join_nullable_unique(id INTEGER UNIQUE, value INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE join_strict_unique(id INTEGER NOT NULL UNIQUE, value INTEGER)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE join_many(id INTEGER, value INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE join_composite_source(a INTEGER, b INTEGER, value INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE join_composite_unique(a INTEGER, b INTEGER, UNIQUE(a, b))"));
 
 	con.context->transaction.BeginTransaction();
 	REQUIRE(CanProvePlannedKey(con, "SELECT l.id FROM join_left l JOIN join_nullable_unique r ON l.id = r.id", {0}));
@@ -205,10 +214,35 @@ TEST_CASE("Logical key proofs account for join fanout and NULL extension", "[opt
 	    !CanProvePlannedKey(con, "SELECT r.id FROM join_left l FULL JOIN join_strict_unique r ON l.id = r.id", {0}));
 	REQUIRE(!CanProvePlannedKey(con, "SELECT l.id FROM join_left l JOIN join_strict_unique r ON l.id + 1 = r.id", {0}));
 
+	auto unique_inner = PlanKeyQuery(con, "SELECT l.value FROM join_left l JOIN join_nullable_unique r ON l.id = r.id");
+	auto &unique_inner_join = FindPlannedComparisonJoin(unique_inner);
+	REQUIRE(LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(*con.context, unique_inner_join, 0));
+	REQUIRE(LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(*con.context, unique_inner_join, 1));
+
+	auto many_inner = PlanKeyQuery(con, "SELECT l.value FROM join_left l JOIN join_many r ON l.id = r.id");
+	auto &many_inner_join = FindPlannedComparisonJoin(many_inner);
+	REQUIRE(!LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(*con.context, many_inner_join, 0));
+	REQUIRE(LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(*con.context, many_inner_join, 1));
+
+	auto composite_inner = PlanKeyQuery(con, R"(
+		SELECT l.value
+		FROM join_composite_source l JOIN join_composite_unique r
+		  ON r.b = l.b AND r.a = l.a
+	)");
+	auto &composite_inner_join = FindPlannedComparisonJoin(composite_inner);
+	REQUIRE(LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(*con.context, composite_inner_join, 0));
+	REQUIRE(!LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(*con.context, composite_inner_join, 1));
+
+	auto partial_composite_inner =
+	    PlanKeyQuery(con, "SELECT l.value FROM join_composite_source l JOIN join_composite_unique r ON l.a = r.a");
+	auto &partial_composite_join = FindPlannedComparisonJoin(partial_composite_inner);
+	REQUIRE(!LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(*con.context, partial_composite_join, 0));
+
 	auto semi = PlanKeyQuery(con, "SELECT l.id FROM join_left l SEMI JOIN join_strict_unique r ON l.id = r.id");
-	auto join = FindKeyOperator(*semi, LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
-	REQUIRE(join);
-	REQUIRE(join->children.size() == 2);
+	auto &semi_join = FindPlannedComparisonJoin(semi);
+	REQUIRE(LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(*con.context, semi_join, 0));
+	REQUIRE(!LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(*con.context, semi_join, 1));
+	auto join = &semi_join;
 	auto hidden_rhs = join->children[1]->GetColumnBindings()[0];
 	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *join, {hidden_rhs}));
 
