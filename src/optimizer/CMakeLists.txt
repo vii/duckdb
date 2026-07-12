@@ -32,6 +32,7 @@ add_library_unity(
   join_filter_pushdown_optimizer.cpp
   late_materialization.cpp
   late_materialization_helper.cpp
+  logical_column_flow.cpp
   logical_column_flow_policy.cpp
   optimizer.cpp
   outer_join_simplification.cpp
