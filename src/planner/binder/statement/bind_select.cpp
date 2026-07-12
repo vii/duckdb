@@ -18,6 +18,13 @@ BoundStatement Binder::Bind(SelectStatement &stmt) {
 			properties.return_type = get->function.call_return_type;
 		}
 	}
+	for (auto &type : result.types) {
+		if (type.id() == LogicalTypeId::MEASURE_TYPE) {
+			throw BinderException(
+			    "MEASURE columns cannot be returned directly from a query. Keep the measure inside a subquery or "
+			    "table macro, and evaluate it in an enclosing query.");
+		}
+	}
 	return result;
 }
 

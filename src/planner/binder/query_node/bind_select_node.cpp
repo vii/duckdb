@@ -715,6 +715,18 @@ BoundStatement Binder::BindSelectNode(SelectNode &statement, BoundStatement from
 	result.names = std::move(new_names);
 	result.need_prune = result.select_list.size() > result.column_count;
 
+	for (auto &expr : result.select_list) {
+		if (expr->GetReturnType().id() != LogicalTypeId::MEASURE_TYPE) {
+			continue;
+		}
+		if (!result.groups.group_expressions.empty() || !result.aggregates.empty() || statement.having ||
+		    !result.groups.grouping_sets.empty()) {
+			throw BinderException(
+			    "MEASURE definitions in grouped or aggregate SELECT lists are not implemented yet. Define measures "
+			    "in a non-aggregate subquery, then evaluate them in an enclosing query.");
+		}
+	}
+
 	// in the normal select binder, we bind columns as if there is no aggregation
 	// i.e. in the query [SELECT i, SUM(i) FROM integers;] the "i" will be bound as a normal column
 	// since we have an aggregation, we need to either (1) throw an error, or (2) wrap the column in a FIRST() aggregate

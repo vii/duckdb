@@ -296,6 +296,11 @@ BoundStatement Binder::BindCopyTo(CopyStatement &stmt, const CopyFunction &funct
 	// so file writers that support it can emit the correct null type (e.g. parquet UNKNOWN/NullType)
 	auto node_copy = copy_info.select_statement->Copy();
 	auto select_node = Bind(*node_copy);
+	for (auto &type : select_node.types) {
+		if (type.id() == LogicalTypeId::MEASURE_TYPE) {
+			throw BinderException("MEASURE columns cannot be copied directly. Evaluate the measure before COPY.");
+		}
+	}
 
 	if (!function.copy_to_bind) {
 		throw NotImplementedException("COPY TO is not supported for FORMAT \"%s\"", stmt.info->format);

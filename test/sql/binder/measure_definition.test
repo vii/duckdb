@@ -1,0 +1,43 @@
+# name: test/sql/binder/measure_definition.test
+# description: Bind planner-only measure declarations without exposing executable values
+# group: [binder]
+
+# Measures can live in an intermediate table even before invocation lowering is
+# applied. An unused measure must not affect the table's ordinary row semantics.
+query I
+SELECT count(*)
+FROM (
+  SELECT i,
+         MEASURE gross:sum(i),
+         MEASURE doubled:sum(i) * 2
+  FROM range(3) t(i)
+);
+----
+3
+
+# A planner-only measure has no physical value and cannot cross a result boundary.
+statement error
+SELECT MEASURE total:sum(i) FROM range(3) t(i);
+----
+MEASURE columns cannot be returned directly from a query
+
+statement error
+SELECT * FROM (SELECT MEASURE total:sum(i) FROM range(3) t(i));
+----
+MEASURE columns cannot be returned directly from a query
+
+# Defining a measure must not turn its own SELECT into an aggregate query: the
+# definition is evaluated later in the invocation's context.
+statement error
+SELECT i, MEASURE total:sum(i), count(*)
+FROM range(3) t(i)
+GROUP BY i;
+----
+MEASURE definitions in grouped or aggregate SELECT lists are not implemented yet
+
+# File writers are a separate materialization boundary and diagnose the nominal
+# type before choosing a physical writer representation.
+statement error
+COPY (SELECT MEASURE total:sum(i) FROM range(3) t(i)) TO '{TEST_DIR}/measure.csv';
+----
+MEASURE columns cannot be copied directly
