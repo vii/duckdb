@@ -77,6 +77,8 @@ enum class ExpressionType : uint8_t {
 	VALUE_VECTOR = 80,
 	VALUE_SCALAR = 81,
 	VALUE_DEFAULT = 82,
+	VALUE_MEASURE_DEFINITION = 83,
+	MEASURE_CONTEXT_SHIFT = 84,
 
 	// -----------------------------
 	// Aggregates
@@ -183,6 +185,8 @@ enum class ExpressionClass : uint8_t {
 	BETWEEN = 19,
 	LAMBDA_REF = 20,
 	TYPE = 21,
+	MEASURE_DEFINITION = 22,
+	MEASURE_CONTEXT_SHIFT = 23,
 	//===--------------------------------------------------------------------===//
 	// Bound Expressions
 	//===--------------------------------------------------------------------===//
@@ -204,6 +208,7 @@ enum class ExpressionClass : uint8_t {
 	BOUND_UNNEST = 40,
 	BOUND_LAMBDA = 41,
 	BOUND_LAMBDA_REF = 42,
+	BOUND_MEASURE_CONTEXT_SHIFT = 43,
 	//===--------------------------------------------------------------------===//
 	// Miscellaneous
 	//===--------------------------------------------------------------------===//

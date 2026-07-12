@@ -50,6 +50,10 @@ def is_order_modifier_ptr(type_str):
     return type_str in ('OrderModifier*', 'unique_ptr<OrderModifier>')
 
 
+def is_measure_context_modifier_list(type_str):
+    return type_str == 'vector<MeasureContextModifier>'
+
+
 def is_expression_map(type_str):
     return (
         'case_insensitive_map_t<' in type_str or 'identifier_map_t<' in type_str
@@ -211,6 +215,8 @@ def generate_member_comparison(member, indent='\t'):
         return generate_case_check_comparison(field_name, indent)
     elif type_str == 'vector<FunctionArgument>':
         return generate_func_arg_comparison(field_name, indent)
+    elif is_measure_context_modifier_list(type_str):
+        return generate_func_arg_comparison(field_name, indent)
     elif is_expression_map(type_str):
         return generate_expression_map_comparison(field_name, indent)
     else:
@@ -321,6 +327,13 @@ def generate_member_copy(member, indent='\t'):
         return [
             f'{indent}for (auto &order : {field}) {{',
             f'{ii}copy->{field}.emplace_back(order.type, order.null_order, order.expression->Copy());',
+            f'{indent}}}',
+        ]
+
+    if is_measure_context_modifier_list(type_str):
+        return [
+            f'{indent}for (auto &modifier : {field}) {{',
+            f'{ii}copy->{field}.emplace_back(modifier.Copy());',
             f'{indent}}}',
         ]
 
@@ -445,6 +458,13 @@ def generate_member_hash(member, indent='\t'):
         return [f'{indent}hash = CombineHash(hash, duckdb::Hash<uint64_t>({field_name}));']
     if type_str == 'vector<OrderByNode>':
         return generate_order_by_hash(field_name, indent)
+    if is_measure_context_modifier_list(type_str):
+        return [
+            f'{indent}for (auto &modifier : {field_name}) {{',
+            f'{indent}\thash = CombineHash(hash, duckdb::Hash<uint32_t>(static_cast<uint32_t>(modifier.kind)));',
+            f'{indent}\thash = CombineHash(hash, duckdb::Hash<const char *>(modifier.dimension.c_str()));',
+            f'{indent}}}',
+        ]
     if 'case_insensitive_set_t' in type_str:
         return [
             f'{indent}for (auto &entry : {field_name}) {{',
@@ -510,6 +530,7 @@ def member_is_iterable_expression(member):
         or type_str == 'vector<CaseCheck>'
         or type_str == 'vector<OrderByNode>'
         or type_str == 'vector<FunctionArgument>'
+        or is_measure_context_modifier_list(type_str)
         or is_expression_map(type_str)
         or is_order_modifier_ptr(type_str)
     )
@@ -613,6 +634,14 @@ def generate_member_children_appends(member, expr_var):
             f'\t\t\t}}',
             f'\t\t}}',
         ]
+    if is_measure_context_modifier_list(type_str):
+        return [
+            f'\t\tfor (auto &modifier : {access}) {{',
+            f'\t\t\tif (modifier.value) {{',
+            f'\t\t\t\tresult.Append(modifier.value);',
+            f'\t\t\t}}',
+            f'\t\t}}',
+        ]
     return []
 
 
@@ -712,6 +741,14 @@ def generate_member_const_children_appends(member, expr_var):
             f'\t\tif ({access}) {{',
             f'\t\t\tfor (auto &order : {access}->orders) {{',
             f'\t\t\t\tresult.Append(*order.expression);',
+            f'\t\t\t}}',
+            f'\t\t}}',
+        ]
+    if is_measure_context_modifier_list(type_str):
+        return [
+            f'\t\tfor (auto &modifier : {access}) {{',
+            f'\t\t\tif (modifier.value) {{',
+            f'\t\t\t\tresult.Append(*modifier.value);',
             f'\t\t\t}}',
             f'\t\t}}',
         ]

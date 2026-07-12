@@ -315,6 +315,24 @@
     "constructor": ["return_type", "index"]
   },
   {
+    "class": "BoundMeasureContextShiftExpression",
+    "base": "Expression",
+    "enum": "BOUND_MEASURE_CONTEXT_SHIFT",
+    "members": [
+      {
+        "id": 200,
+        "name": "child",
+        "type": "Expression*"
+      },
+      {
+        "id": 201,
+        "name": "modifiers",
+        "type": "vector<BoundMeasureContextModifier>"
+      }
+    ],
+    "constructor": ["child", "modifiers"]
+  },
+  {
     "class": "BoundUnnestExpression",
     "base": "Expression",
     "enum": "BOUND_UNNEST",

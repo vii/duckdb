@@ -36,8 +36,11 @@ public:
 	static bool IsFunctionallyDependent(const unique_ptr<Expression> &expr, const vector<reference<Expression>> &deps);
 
 protected:
+	bool bind_measure_columns = false;
+
 	BindResult BindExpression(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth,
 	                          bool root_expression = false) override;
+	BindResult BindMeasureDefinition(MeasureDefinitionExpression &expr, idx_t depth);
 
 	BindResult BindAggregate(FunctionExpression &expr, AggregateFunctionCatalogEntry &function, idx_t depth) override;
 

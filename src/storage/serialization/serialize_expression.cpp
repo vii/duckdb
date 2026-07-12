@@ -56,6 +56,9 @@ unique_ptr<Expression> Expression::Deserialize(Deserializer &deserializer) {
 	case ExpressionClass::BOUND_LAMBDA_REF:
 		result = BoundLambdaRefExpression::Deserialize(deserializer);
 		break;
+	case ExpressionClass::BOUND_MEASURE_CONTEXT_SHIFT:
+		result = BoundMeasureContextShiftExpression::Deserialize(deserializer);
+		break;
 	case ExpressionClass::BOUND_OPERATOR:
 		result = BoundOperatorExpression::Deserialize(deserializer);
 		break;
@@ -196,6 +199,19 @@ unique_ptr<Expression> BoundLambdaRefExpression::Deserialize(Deserializer &deser
 	auto lambda_idx = deserializer.ReadPropertyWithDefault<idx_t>(202, "lambda_index");
 	auto depth = deserializer.ReadPropertyWithDefault<idx_t>(203, "depth");
 	auto result = duckdb::unique_ptr<BoundLambdaRefExpression>(new BoundLambdaRefExpression(std::move(return_type), binding, lambda_idx, depth));
+	return std::move(result);
+}
+
+void BoundMeasureContextShiftExpression::Serialize(Serializer &serializer) const {
+	Expression::Serialize(serializer);
+	serializer.WritePropertyWithDefault<unique_ptr<Expression>>(200, "child", child);
+	serializer.WritePropertyWithDefault<vector<BoundMeasureContextModifier>>(201, "modifiers", modifiers);
+}
+
+unique_ptr<Expression> BoundMeasureContextShiftExpression::Deserialize(Deserializer &deserializer) {
+	auto child = deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(200, "child");
+	auto modifiers = deserializer.ReadPropertyWithDefault<vector<BoundMeasureContextModifier>>(201, "modifiers");
+	auto result = duckdb::unique_ptr<BoundMeasureContextShiftExpression>(new BoundMeasureContextShiftExpression(std::move(child), std::move(modifiers)));
 	return std::move(result);
 }
 

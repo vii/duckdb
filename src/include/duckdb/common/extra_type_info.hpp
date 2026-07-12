@@ -12,9 +12,11 @@
 #include "duckdb/common/types/vector.hpp"
 #include "duckdb/common/extension_type_info.hpp"
 #include "duckdb/common/types/geometry_crs.hpp"
+#include "duckdb/common/types/measure_definition_key.hpp"
 
 namespace duckdb {
 
+class Expression;
 class ParsedExpression;
 
 //! Extra Type Info Type
@@ -32,7 +34,8 @@ enum class ExtraTypeInfoType : uint8_t {
 	ANY_TYPE_INFO = 10,
 	INTEGER_LITERAL_TYPE_INFO = 11,
 	TEMPLATE_TYPE_INFO = 12,
-	GEO_TYPE_INFO = 13
+	GEO_TYPE_INFO = 13,
+	MEASURE_TYPE_INFO = 14,
 };
 
 struct ExtraTypeInfo {
@@ -126,6 +129,45 @@ protected:
 
 private:
 	ListTypeInfo();
+};
+
+struct MeasureTypeInfo : public ExtraTypeInfo {
+	explicit MeasureTypeInfo(LogicalType measure_output_type_p, std::string alias,
+	                         unique_ptr<Expression> bound_measure_expression,
+	                         const MeasureDefinitionKey &definition_key);
+	~MeasureTypeInfo() override;
+
+	LogicalType measure_output_type;
+	std::string measure_alias;
+	unique_ptr<Expression> bound_measure_expression;
+
+public:
+	void Serialize(Serializer &serializer) const override;
+	static shared_ptr<ExtraTypeInfo> Deserialize(Deserializer &source);
+	shared_ptr<ExtraTypeInfo> Copy() const override;
+	shared_ptr<ExtraTypeInfo> DeepCopy() const override;
+
+	// Static helper methods for accessing measure type information
+	static const LogicalType &MeasureOutputType(const LogicalType &type);
+	static const std::string &MeasureAlias(const LogicalType &type);
+	static const unique_ptr<Expression> &BoundMeasureExpression(const LogicalType &type);
+	static const MeasureDefinitionKey &DefinitionKey(const LogicalType &type);
+	//! Whether two types represent bindings of the same nominal definition and have the same output type.
+	static bool DefinitionsCompatible(const LogicalType &left, const LogicalType &right);
+	//! Whether two types represent the same bound definition instance and have the same output type.
+	static bool SameBoundDefinition(const LogicalType &left, const LogicalType &right);
+	static string MeasureDebugString(const LogicalType &type);
+	static string MeasureDefinitionDebugString(const LogicalType &type);
+	static string MeasureExpansionDebugString(const LogicalType &type, const Expression &expanded_expression);
+
+protected:
+	bool EqualsInternal(ExtraTypeInfo *other_p) const override;
+
+private:
+	MeasureTypeInfo();
+
+private:
+	MeasureDefinitionKey definition_key;
 };
 
 struct StructTypeInfo : public ExtraTypeInfo {

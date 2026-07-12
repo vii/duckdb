@@ -91,6 +91,10 @@ BindResult ExpressionBinder::BindExpression(unique_ptr<ParsedExpression> &expr, 
 		return BindPositionalReference(expr, depth, root_expression);
 	case ExpressionClass::STAR:
 		return BindResult(BinderException::Unsupported(expr_ref, "STAR expression is not supported here"));
+	case ExpressionClass::MEASURE_DEFINITION:
+		return BindExpression(expr_ref.Cast<MeasureDefinitionExpression>(), depth);
+	case ExpressionClass::MEASURE_CONTEXT_SHIFT:
+		return BindExpression(expr_ref.Cast<MeasureContextShiftExpression>(), depth);
 	default:
 		return BindResult(
 		    NotImplementedException("Unimplemented expression class in ExpressionBinder::BindExpression: %s",

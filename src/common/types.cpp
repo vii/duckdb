@@ -168,6 +168,8 @@ PhysicalType LogicalType::GetInternalType() {
 		return PhysicalType::UNKNOWN;
 	case LogicalTypeId::GEOMETRY:
 		return PhysicalType::VARCHAR;
+	case LogicalTypeId::MEASURE_TYPE:
+		return PhysicalType::INVALID;
 	default:
 		throw InternalException("Invalid LogicalType %s", ToString());
 	}
@@ -527,6 +529,9 @@ string LogicalType::ToString() const {
 		} else {
 			return expr->ToString();
 		}
+	}
+	case LogicalTypeId::MEASURE_TYPE: {
+		return MeasureType::GetName(*this);
 	}
 	case LogicalTypeId::SQLNULL: {
 		return "\"NULL\"";
@@ -1147,6 +1152,7 @@ static idx_t GetLogicalTypeScore(const LogicalType &type) {
 	case LogicalTypeId::UNBOUND:
 	case LogicalTypeId::TYPE:
 	case LogicalTypeId::LEGACY_AGGREGATE_STATE:
+	case LogicalTypeId::MEASURE_TYPE:
 		break;
 	}
 	return 1000;
@@ -1450,6 +1456,23 @@ LogicalType LogicalType::LIST(const LogicalType &child) {
 }
 
 //===--------------------------------------------------------------------===//
+// Measure Type
+//===--------------------------------------------------------------------===//
+const string MeasureType::GetName(const LogicalType &type) {
+	D_ASSERT(type.id() == LogicalTypeId::MEASURE_TYPE);
+	if (!type.AuxInfo()) {
+		return "MEASURE: UNKNOWN";
+	}
+	auto &measure_info = type.AuxInfo()->Cast<MeasureTypeInfo>();
+	auto &output_type = measure_info.measure_output_type;
+	auto &alias = measure_info.measure_alias;
+	if (alias.empty()) {
+		return "MEASURE: " + output_type.ToString();
+	} else {
+		return "MEASURE " + SQLString(alias) + ": " + output_type.ToString();
+	}
+}
+
 // Struct Type
 //===--------------------------------------------------------------------===//
 const child_list_t<LogicalType> &StructType::GetChildTypes(const LogicalType &type) {
@@ -1543,6 +1566,20 @@ LogicalType LogicalType::TUPLE(vector<LogicalType> children) {
 		child_list.emplace_back(string(), std::move(child));
 	}
 	return LogicalType::TUPLE(std::move(child_list));
+}
+
+LogicalType LogicalType::MEASURE_TYPE(const LogicalType &measure_output_type, std::string alias,
+                                      unique_ptr<Expression> bound_measure_expression) {
+	auto definition_key = MeasureDefinitionKey::CreateLineage().BindNewInstance();
+	return MEASURE_TYPE(measure_output_type, std::move(alias), std::move(bound_measure_expression), definition_key);
+}
+
+LogicalType LogicalType::MEASURE_TYPE(const LogicalType &measure_output_type, std::string alias,
+                                      unique_ptr<Expression> bound_measure_expression,
+                                      const MeasureDefinitionKey &definition_key) {
+	auto info = make_shared_ptr<MeasureTypeInfo>(measure_output_type, std::move(alias),
+	                                             std::move(bound_measure_expression), definition_key);
+	return LogicalType(LogicalTypeId::MEASURE_TYPE, std::move(info));
 }
 
 //===--------------------------------------------------------------------===//

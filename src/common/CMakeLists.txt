@@ -79,6 +79,7 @@ add_library_unity(
   thread_util.cpp
   time_point.cpp
   tree_renderer.cpp
+  type_visitor.cpp
   types.cpp
   bignum.cpp
   clustered_aggregate.cpp

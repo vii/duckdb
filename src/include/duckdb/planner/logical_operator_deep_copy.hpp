@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/common.hpp"
+#include "duckdb/common/types/measure_definition_key.hpp"
 #include "duckdb/planner/bound_tokens.hpp"
 #include "duckdb/planner/logical_tokens.hpp"
 
@@ -44,6 +45,7 @@ private:
 private:
 	Binder &binder;
 	std::unordered_map<TableIndex, TableIndex> table_idx_replacements;
+	unordered_map<MeasureDefinitionKey, MeasureDefinitionKey> definition_key_replacements;
 	optional_ptr<bound_parameter_map_t> parameter_data;
 };
 
@@ -51,6 +53,7 @@ private:
 class TableBindingReplacer : LogicalOperatorVisitor {
 public:
 	TableBindingReplacer(unordered_map<TableIndex, TableIndex> &table_idx_replacements,
+	                     unordered_map<MeasureDefinitionKey, MeasureDefinitionKey> &definition_key_replacements,
 	                     optional_ptr<bound_parameter_map_t> parameter_data);
 
 public:
@@ -62,6 +65,7 @@ public:
 public:
 	//! Contains all bindings that need to be updated
 	const unordered_map<TableIndex, TableIndex> &table_idx_replacements;
+	unordered_map<MeasureDefinitionKey, MeasureDefinitionKey> &definition_key_replacements;
 	optional_ptr<bound_parameter_map_t> parameter_data;
 };
 } // namespace duckdb

@@ -39,7 +39,8 @@ string SelectNode::ToString() const {
 			result += ", ";
 		}
 		result += select_list[i]->ToString();
-		if (!select_list[i]->GetAlias().empty()) {
+		if (!select_list[i]->GetAlias().empty() &&
+		    select_list[i]->GetExpressionClass() != ExpressionClass::MEASURE_DEFINITION) {
 			result += StringUtil::Format(" AS %s", SQLIdentifier(select_list[i]->GetAlias()));
 		}
 	}

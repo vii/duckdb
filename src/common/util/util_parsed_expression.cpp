@@ -102,6 +102,25 @@ ConstChildrenView ParsedExpression::Children() const {
 		result.Append(cast_expr.Right());
 		break;
 	}
+	case ExpressionClass::MEASURE_DEFINITION: {
+		auto &cast_expr = Cast<MeasureDefinitionExpression>();
+		if (cast_expr.measure_expression) {
+			result.Append(*cast_expr.measure_expression);
+		}
+		break;
+	}
+	case ExpressionClass::MEASURE_CONTEXT_SHIFT: {
+		auto &cast_expr = Cast<MeasureContextShiftExpression>();
+		if (cast_expr.child) {
+			result.Append(*cast_expr.child);
+		}
+		for (auto &modifier : cast_expr.modifiers) {
+			if (modifier.value) {
+				result.Append(*modifier.value);
+			}
+		}
+		break;
+	}
 	case ExpressionClass::OPERATOR: {
 		auto &cast_expr = Cast<OperatorExpression>();
 		for (auto &child : cast_expr.GetChildren()) {
@@ -234,6 +253,25 @@ ChildrenView ParsedExpression::ChildrenMutable() {
 		auto &cast_expr = Cast<LambdaExpression>();
 		result.Append(cast_expr.LeftMutable());
 		result.Append(cast_expr.RightMutable());
+		break;
+	}
+	case ExpressionClass::MEASURE_DEFINITION: {
+		auto &cast_expr = Cast<MeasureDefinitionExpression>();
+		if (cast_expr.measure_expression) {
+			result.Append(cast_expr.measure_expression);
+		}
+		break;
+	}
+	case ExpressionClass::MEASURE_CONTEXT_SHIFT: {
+		auto &cast_expr = Cast<MeasureContextShiftExpression>();
+		if (cast_expr.child) {
+			result.Append(cast_expr.child);
+		}
+		for (auto &modifier : cast_expr.modifiers) {
+			if (modifier.value) {
+				result.Append(modifier.value);
+			}
+		}
 		break;
 	}
 	case ExpressionClass::OPERATOR: {
@@ -651,6 +689,64 @@ unique_ptr<ParsedExpression> LambdaExpression::Copy() const {
 	copy->lhs = lhs ? lhs->Copy() : nullptr;
 	copy->expr = expr ? expr->Copy() : nullptr;
 	copy->syntax_type = syntax_type;
+	copy->CopyBase(*this);
+	return std::move(copy);
+}
+
+bool MeasureDefinitionExpression::Equals(const ParsedExpression &other) const {
+	if (!ParsedExpression::Equals(other)) {
+		return false;
+	}
+	auto &other_p = other.Cast<MeasureDefinitionExpression>();
+	if (!ParsedExpression::Equals(measure_expression, other_p.measure_expression)) {
+		return false;
+	}
+	return true;
+}
+
+
+unique_ptr<ParsedExpression> MeasureDefinitionExpression::Copy() const {
+	auto copy = duckdb::unique_ptr<MeasureDefinitionExpression>(new MeasureDefinitionExpression());
+	copy->measure_expression = measure_expression ? measure_expression->Copy() : nullptr;
+	copy->definition_key = definition_key;
+	copy->CopyBase(*this);
+	return std::move(copy);
+}
+
+bool MeasureContextShiftExpression::Equals(const ParsedExpression &other) const {
+	if (!ParsedExpression::Equals(other)) {
+		return false;
+	}
+	auto &other_p = other.Cast<MeasureContextShiftExpression>();
+	if (!ParsedExpression::Equals(child, other_p.child)) {
+		return false;
+	}
+	if (modifiers.size() != other_p.modifiers.size()) {
+		return false;
+	}
+	for (idx_t i = 0; i < modifiers.size(); i++) {
+		if (!modifiers[i].Equals(other_p.modifiers[i])) {
+			return false;
+		}
+	}
+	return true;
+}
+
+hash_t MeasureContextShiftExpression::Hash() const {
+	hash_t hash = ParsedExpression::Hash();
+	for (auto &modifier : modifiers) {
+		hash = CombineHash(hash, duckdb::Hash<uint32_t>(static_cast<uint32_t>(modifier.kind)));
+		hash = CombineHash(hash, duckdb::Hash<const char *>(modifier.dimension.c_str()));
+	}
+	return hash;
+}
+
+unique_ptr<ParsedExpression> MeasureContextShiftExpression::Copy() const {
+	auto copy = duckdb::unique_ptr<MeasureContextShiftExpression>(new MeasureContextShiftExpression());
+	copy->child = child ? child->Copy() : nullptr;
+	for (auto &modifier : modifiers) {
+		copy->modifiers.emplace_back(modifier.Copy());
+	}
 	copy->CopyBase(*this);
 	return std::move(copy);
 }

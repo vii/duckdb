@@ -1,3 +1,5 @@
+#include "duckdb/common/enum_util.hpp"
+#include "duckdb/common/extra_type_info.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression_map.hpp"
@@ -11,7 +13,6 @@
 #include "duckdb/planner/query_node/bound_set_operation_node.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
-#include "duckdb/common/enum_util.hpp"
 
 namespace duckdb {
 
@@ -68,6 +69,54 @@ void SetOpAliasGatherer::GatherAliases(BoundStatement &stmt, const vector<idx_t>
 			bind_state.projection_map[*expr] = index;
 		}
 	}
+}
+
+static string SetOperationName(SetOperationType type, bool setop_all) {
+	switch (type) {
+	case SetOperationType::UNION:
+		return setop_all ? "UNION ALL" : "UNION";
+	case SetOperationType::UNION_BY_NAME:
+		return setop_all ? "UNION ALL BY NAME" : "UNION BY NAME";
+	default:
+		return EnumUtil::ToString(type);
+	}
+}
+
+static bool IsMeasureType(const LogicalType &type) {
+	return type.id() == LogicalTypeId::MEASURE_TYPE;
+}
+
+static void ValidateUnionAllMeasureCompatibility(const LogicalType &left_type, const LogicalType &right_type,
+                                                 idx_t column_index, const string &operation_name) {
+	auto left_measure = IsMeasureType(left_type);
+	auto right_measure = IsMeasureType(right_type);
+	if (!left_measure && !right_measure) {
+		return;
+	}
+	if (!left_measure || !right_measure) {
+		throw BinderException(
+		    "%s cannot combine MEASURE column %llu with a non-MEASURE column. Left: %s; Right: %s", operation_name,
+		    column_index + 1, MeasureTypeInfo::MeasureDebugString(left_type),
+		    MeasureTypeInfo::MeasureDebugString(right_type));
+	}
+	if (!MeasureTypeInfo::DefinitionsCompatible(left_type, right_type)) {
+		throw BinderException(
+		    "%s cannot combine MEASURE columns with different definitions or output types at column %llu. Left: %s; "
+		    "Right: %s. Definitions are compatible only when they share a nominal lineage and output type",
+		    operation_name, column_index + 1, MeasureTypeInfo::MeasureDebugString(left_type),
+		    MeasureTypeInfo::MeasureDebugString(right_type));
+	}
+}
+
+static void ValidateUnionByNameMeasurePresence(const LogicalType &type, const Identifier &column_name,
+                                               const string &operation_name) {
+	if (!IsMeasureType(type)) {
+		return;
+	}
+	throw BinderException(
+	    "%s cannot fill missing MEASURE column \"%s\" with NULL. Define the same MEASURE column on every side "
+	    "before combining by name. Present definition: %s",
+	    operation_name, column_name, MeasureTypeInfo::MeasureDebugString(type));
 }
 
 void SetOpAliasGatherer::GatherSetOpAliases(SetOperationType setop_type, const vector<Identifier> &stmt_names,
@@ -148,6 +197,7 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 	for (idx_t i = 0; i < new_size; ++i) {
 		auto &col_name = result.names[i];
 		LogicalType result_type(LogicalTypeId::INVALID);
+		bool has_missing_child = false;
 		for (idx_t child_idx = 0; child_idx < result.bound_children.size(); ++child_idx) {
 			auto &child_types = result.bound_children[child_idx].types;
 			auto &child_name_map = node_name_maps[child_idx];
@@ -155,6 +205,7 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 			auto entry = child_name_map.find(col_name);
 			if (entry == child_name_map.end()) {
 				need_reorder = true;
+				has_missing_child = true;
 			} else {
 				auto col_idx_in_child = entry->second;
 				auto &child_col_type = child_types[col_idx_in_child];
@@ -162,6 +213,10 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 				if (result_type.id() == LogicalTypeId::INVALID) {
 					result_type = child_col_type;
 				} else {
+					if (result.setop_all) {
+						ValidateUnionAllMeasureCompatibility(result_type, child_col_type, i,
+						                                     SetOperationName(result.setop_type, result.setop_all));
+					}
 					result_type = LogicalType::ForceMaxLogicalType(context, result_type, child_col_type);
 				}
 				if (i != col_idx_in_child) {
@@ -169,6 +224,10 @@ void Binder::BuildUnionByNameInfo(BoundSetOperationNode &result) {
 					need_reorder = true;
 				}
 			}
+		}
+		if (result.setop_all && has_missing_child) {
+			ValidateUnionByNameMeasurePresence(result_type, col_name,
+			                                   SetOperationName(result.setop_type, result.setop_all));
 		}
 		// compute the final type for each column
 		if (!CanContainNulls()) {
@@ -278,6 +337,10 @@ BoundStatement Binder::BindNode(SetOperationNode &statement) {
 			auto result_type = result.bound_children[0].types[i];
 			for (idx_t child_idx = 1; child_idx < result.bound_children.size(); ++child_idx) {
 				auto &child_types = result.bound_children[child_idx].types;
+				if (result.setop_type == SetOperationType::UNION && result.setop_all) {
+					ValidateUnionAllMeasureCompatibility(result_type, child_types[i], i,
+					                                     SetOperationName(result.setop_type, result.setop_all));
+				}
 				result_type = LogicalType::ForceMaxLogicalType(context, result_type, child_types[i]);
 			}
 			if (!CanContainNulls()) {

@@ -11,6 +11,8 @@
 #include "duckdb/parser/expression/default_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/expression/lambda_expression.hpp"
+#include "duckdb/parser/expression/measure_context_shift_expression.hpp"
+#include "duckdb/parser/expression/measure_definition_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
 #include "duckdb/parser/expression/parameter_expression.hpp"
 #include "duckdb/parser/expression/positional_reference_expression.hpp"

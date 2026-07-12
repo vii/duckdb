@@ -53,6 +53,9 @@ shared_ptr<ExtraTypeInfo> ExtraTypeInfo::Deserialize(Deserializer &deserializer)
 	case ExtraTypeInfoType::LIST_TYPE_INFO:
 		result = ListTypeInfo::Deserialize(deserializer);
 		break;
+	case ExtraTypeInfoType::MEASURE_TYPE_INFO:
+		result = MeasureTypeInfo::Deserialize(deserializer);
+		break;
 	case ExtraTypeInfoType::STRING_TYPE_INFO:
 		result = StringTypeInfo::Deserialize(deserializer);
 		break;
@@ -182,6 +185,26 @@ LogicalTypeModifier LogicalTypeModifier::Deserialize(Deserializer &deserializer)
 	LogicalTypeModifier result(value);
 	deserializer.ReadPropertyWithDefault<string>(101, "label", result.label);
 	return result;
+}
+
+void MeasureTypeInfo::Serialize(Serializer &serializer) const {
+	ExtraTypeInfo::Serialize(serializer);
+	serializer.WriteProperty<LogicalType>(200, "measure_output_type", measure_output_type);
+	serializer.WritePropertyWithDefault<string>(201, "measure_alias", measure_alias);
+	serializer.WritePropertyWithDefault<unique_ptr<Expression>>(202, "bound_measure_expression", bound_measure_expression);
+	serializer.WriteProperty<MeasureDefinitionKey>(203, "definition_key", definition_key);
+}
+
+shared_ptr<ExtraTypeInfo> MeasureTypeInfo::Deserialize(Deserializer &deserializer) {
+	auto result = duckdb::shared_ptr<MeasureTypeInfo>(new MeasureTypeInfo());
+	deserializer.ReadProperty<LogicalType>(200, "measure_output_type", result->measure_output_type);
+	deserializer.ReadPropertyWithDefault<string>(201, "measure_alias", result->measure_alias);
+	deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(202, "bound_measure_expression", result->bound_measure_expression);
+	deserializer.ReadProperty<MeasureDefinitionKey>(203, "definition_key", result->definition_key);
+	if (!result->definition_key.HasInstance()) {
+		throw SerializationException("Measure type definition key must contain a bound instance");
+	}
+	return std::move(result);
 }
 
 void StringTypeInfo::Serialize(Serializer &serializer) const {

@@ -6,8 +6,11 @@
 #include "duckdb/common/serializer/serializer.hpp"
 #include "duckdb/catalog/catalog_entry/schema_catalog_entry.hpp"
 #include "duckdb/common/string_map_set.hpp"
+#include "duckdb/common/exception.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/type_expression.hpp"
+#include "duckdb/planner/expression.hpp"
+#include "duckdb/common/string_util.hpp"
 
 namespace duckdb {
 
@@ -594,6 +597,148 @@ bool UnboundTypeInfo::EqualsInternal(ExtraTypeInfo *other_p) const {
 
 shared_ptr<ExtraTypeInfo> UnboundTypeInfo::Copy() const {
 	return make_shared_ptr<UnboundTypeInfo>(expr->Copy());
+}
+
+//===--------------------------------------------------------------------===//
+// Measure Type Info
+//===--------------------------------------------------------------------===//
+MeasureTypeInfo::MeasureTypeInfo()
+    : ExtraTypeInfo(ExtraTypeInfoType::MEASURE_TYPE_INFO),
+      definition_key(MeasureDefinitionKey::CreateLineage().BindNewInstance()) {
+}
+
+MeasureTypeInfo::MeasureTypeInfo(LogicalType measure_output_type_p, std::string alias,
+                                 unique_ptr<Expression> bound_measure_expression,
+                                 const MeasureDefinitionKey &definition_key_p)
+    : ExtraTypeInfo(ExtraTypeInfoType::MEASURE_TYPE_INFO), measure_output_type(std::move(measure_output_type_p)),
+      measure_alias(std::move(alias)), bound_measure_expression(std::move(bound_measure_expression)),
+      definition_key(definition_key_p) {
+	if (!definition_key.HasInstance()) {
+		throw InternalException("MeasureTypeInfo requires a bound measure definition key");
+	}
+}
+
+MeasureTypeInfo::~MeasureTypeInfo() = default;
+
+static bool MeasureOutputTypesEqual(const MeasureTypeInfo &left, const MeasureTypeInfo &right) {
+	return left.measure_output_type == right.measure_output_type;
+}
+
+bool MeasureTypeInfo::EqualsInternal(ExtraTypeInfo *other_p) const {
+	auto &other = other_p->Cast<MeasureTypeInfo>();
+	return MeasureOutputTypesEqual(*this, other) && definition_key.SameLineage(other.definition_key);
+}
+
+shared_ptr<ExtraTypeInfo> MeasureTypeInfo::Copy() const {
+	auto result = make_shared_ptr<MeasureTypeInfo>(measure_output_type, measure_alias,
+	                                               bound_measure_expression ? bound_measure_expression->Copy() : nullptr,
+	                                               definition_key);
+	CopyBaseInfo(*result);
+	return result;
+}
+
+shared_ptr<ExtraTypeInfo> MeasureTypeInfo::DeepCopy() const {
+	auto result = make_shared_ptr<MeasureTypeInfo>(
+	    measure_output_type.DeepCopy(), measure_alias,
+	    bound_measure_expression ? bound_measure_expression->Copy() : nullptr, definition_key);
+	CopyBaseInfo(*result);
+	return result;
+}
+
+const LogicalType &MeasureTypeInfo::MeasureOutputType(const LogicalType &type) {
+	if (!type.AuxInfo()) {
+		throw InternalException("MeasureTypeInfo::MeasureOutputType called on type without AuxInfo");
+	}
+	auto &info = type.AuxInfo()->Cast<MeasureTypeInfo>();
+	return info.measure_output_type;
+}
+
+const std::string &MeasureTypeInfo::MeasureAlias(const LogicalType &type) {
+	if (!type.AuxInfo()) {
+		throw InternalException("MeasureTypeInfo::MeasureAlias called on type without AuxInfo");
+	}
+	auto &info = type.AuxInfo()->Cast<MeasureTypeInfo>();
+	return info.measure_alias;
+}
+
+const unique_ptr<Expression> &MeasureTypeInfo::BoundMeasureExpression(const LogicalType &type) {
+	if (!type.AuxInfo()) {
+		throw InternalException("MeasureTypeInfo::BoundMeasureExpression called on type without AuxInfo");
+	}
+	auto &info = type.AuxInfo()->Cast<MeasureTypeInfo>();
+	return info.bound_measure_expression;
+}
+
+const MeasureDefinitionKey &MeasureTypeInfo::DefinitionKey(const LogicalType &type) {
+	if (!type.AuxInfo()) {
+		throw InternalException("MeasureTypeInfo::DefinitionKey called on type without AuxInfo");
+	}
+	auto &info = type.AuxInfo()->Cast<MeasureTypeInfo>();
+	return info.definition_key;
+}
+
+bool MeasureTypeInfo::DefinitionsCompatible(const LogicalType &left, const LogicalType &right) {
+	if (left.id() != LogicalTypeId::MEASURE_TYPE || right.id() != LogicalTypeId::MEASURE_TYPE) {
+		return false;
+	}
+	if (!left.AuxInfo() || !right.AuxInfo()) {
+		return false;
+	}
+	auto &left_info = left.AuxInfo()->Cast<MeasureTypeInfo>();
+	auto &right_info = right.AuxInfo()->Cast<MeasureTypeInfo>();
+	return MeasureOutputTypesEqual(left_info, right_info) &&
+	       left_info.definition_key.SameLineage(right_info.definition_key);
+}
+
+bool MeasureTypeInfo::SameBoundDefinition(const LogicalType &left, const LogicalType &right) {
+	if (left.id() != LogicalTypeId::MEASURE_TYPE || right.id() != LogicalTypeId::MEASURE_TYPE) {
+		return false;
+	}
+	if (!left.AuxInfo() || !right.AuxInfo()) {
+		return false;
+	}
+	auto &left_info = left.AuxInfo()->Cast<MeasureTypeInfo>();
+	auto &right_info = right.AuxInfo()->Cast<MeasureTypeInfo>();
+	return MeasureOutputTypesEqual(left_info, right_info) &&
+	       left_info.definition_key.SameInstance(right_info.definition_key);
+}
+
+string MeasureTypeInfo::MeasureDebugString(const LogicalType &type) {
+	if (type.id() != LogicalTypeId::MEASURE_TYPE) {
+		return type.ToString();
+	}
+	if (!type.AuxInfo()) {
+		return "MEASURE: <missing type info>";
+	}
+	auto &info = type.AuxInfo()->Cast<MeasureTypeInfo>();
+	string result = "MEASURE";
+	if (!info.measure_alias.empty()) {
+		result += " " + info.measure_alias;
+	}
+	result += ": ";
+	result += info.bound_measure_expression ? info.bound_measure_expression->ToString() : "<unbound>";
+	result += " -> ";
+	result += info.measure_output_type.ToString();
+	return result;
+}
+
+string MeasureTypeInfo::MeasureDefinitionDebugString(const LogicalType &type) {
+	if (type.id() != LogicalTypeId::MEASURE_TYPE) {
+		return type.ToString();
+	}
+	if (!type.AuxInfo()) {
+		return "measure \"<unknown>\" with bound definition: <missing>";
+	}
+	auto &info = type.AuxInfo()->Cast<MeasureTypeInfo>();
+	auto alias = info.measure_alias.empty() ? string("<unnamed>") : info.measure_alias;
+	auto definition = info.bound_measure_expression ? info.bound_measure_expression->ToString() : string("<missing>");
+	return StringUtil::Format("measure \"%s\" with bound definition: %s", alias, definition);
+}
+
+string MeasureTypeInfo::MeasureExpansionDebugString(const LogicalType &type,
+                                                    const Expression &expanded_expression) {
+	return StringUtil::Format("%s; expanded expression: %s", MeasureDefinitionDebugString(type),
+	                          expanded_expression.ToString());
 }
 
 } // namespace duckdb

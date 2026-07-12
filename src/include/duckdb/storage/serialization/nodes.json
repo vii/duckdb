@@ -171,6 +171,54 @@
     "pointer_type": "none"
   },
   {
+    "class": "MeasureContextModifier",
+    "includes": [
+      "duckdb/parser/expression/measure_context_shift_expression.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "kind",
+        "type": "MeasureContextModifierKind"
+      },
+      {
+        "id": 101,
+        "name": "dimension",
+        "type": "string"
+      },
+      {
+        "id": 102,
+        "name": "value",
+        "type": "ParsedExpression*"
+      }
+    ],
+    "pointer_type": "none"
+  },
+  {
+    "class": "BoundMeasureContextModifier",
+    "includes": [
+      "duckdb/planner/expression/bound_measure_context_shift_expression.hpp"
+    ],
+    "members": [
+      {
+        "id": 100,
+        "name": "kind",
+        "type": "MeasureContextModifierKind"
+      },
+      {
+        "id": 101,
+        "name": "dimension",
+        "type": "Expression*"
+      },
+      {
+        "id": 102,
+        "name": "value",
+        "type": "Expression*"
+      }
+    ],
+    "pointer_type": "none"
+  },
+  {
     "class": "BoundCaseCheck",
     "includes": [
       "duckdb/planner/expression/bound_case_expression.hpp"

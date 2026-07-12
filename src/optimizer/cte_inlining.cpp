@@ -255,10 +255,10 @@ bool CTEInlining::Inline(unique_ptr<LogicalOperator> &op, LogicalOperator &mater
 				}
 			}
 			vector<unique_ptr<Expression>> proj_expressions;
-			definition->ResolveOperatorTypes();
-			vector<LogicalType> types = definition->types;
-			vector<ColumnBinding> bindings =
-			    requires_copy ? copy->GetColumnBindings() : definition->GetColumnBindings();
+			LogicalOperator &inlined_definition = requires_copy ? *copy : *definition;
+			inlined_definition.ResolveOperatorTypes();
+			vector<LogicalType> types = inlined_definition.types;
+			vector<ColumnBinding> bindings = inlined_definition.GetColumnBindings();
 
 			idx_t col_idx = 0;
 			for (auto &col : bindings) {

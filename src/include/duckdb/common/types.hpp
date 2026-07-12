@@ -22,8 +22,10 @@ class Value;
 class TypeCatalogEntry;
 class Vector;
 class ClientContext;
+class Expression;
 class ParsedExpression;
 class CoordinateReferenceSystem;
+class MeasureDefinitionKey;
 
 struct string_t; // NOLINT: mimic std casing
 
@@ -254,7 +256,8 @@ enum class LogicalTypeId : uint8_t {
 	UNION = 107,
 	ARRAY = 108,
 	VARIANT = 109,
-	TUPLE = 110 /* unnamed struct - shares the physical representation of STRUCT */
+	TUPLE = 110, /* unnamed struct - shares the physical representation of STRUCT */
+	MEASURE_TYPE = 111,
 };
 
 struct ExtraTypeInfo;
@@ -459,6 +462,11 @@ public:
 	DUCKDB_API static LogicalType MAP(const LogicalType &child);                         // NOLINT
 	DUCKDB_API static LogicalType MAP(LogicalType key, LogicalType value);               // NOLINT
 	DUCKDB_API static LogicalType UNION(child_list_t<LogicalType> members);              // NOLINT
+	DUCKDB_API static LogicalType MEASURE_TYPE(const LogicalType &measure_output_type, string alias,
+	                                           unique_ptr<Expression> bound_measure_expression); // NOLINT
+	DUCKDB_API static LogicalType MEASURE_TYPE(const LogicalType &measure_output_type, string alias,
+	                                           unique_ptr<Expression> bound_measure_expression,
+	                                           const MeasureDefinitionKey &definition_key); // NOLINT
 	DUCKDB_API static LogicalType ARRAY(const LogicalType &child, optional_idx index);   // NOLINT
 	DUCKDB_API static LogicalType ENUM(const Vector &ordered_data, idx_t size);          // NOLINT
 	DUCKDB_API static LogicalType GEOMETRY();                                            // NOLINT
@@ -564,6 +572,10 @@ struct ArrayType {
 	DUCKDB_API static constexpr idx_t MAX_ARRAY_SIZE = 100000; // 100k for now
 	//! Recursively replace all ARRAY types to LIST types within the given type
 	DUCKDB_API static LogicalType ConvertToList(const LogicalType &type);
+};
+
+struct MeasureType {
+	DUCKDB_API static const string GetName(const LogicalType &type);
 };
 
 struct AnyType {

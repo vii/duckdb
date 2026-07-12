@@ -113,6 +113,38 @@
     ]
   },
   {
+    "class": "MeasureTypeInfo",
+    "base": "ExtraTypeInfo",
+    "enum": "MEASURE_TYPE_INFO",
+    "members": [
+      {
+        "id": 200,
+        "name": "measure_output_type",
+        "type": "LogicalType"
+      },
+      {
+        "id": 201,
+        "name": "measure_alias",
+        "type": "string"
+      },
+      {
+        "id": 202,
+        "name": "bound_measure_expression",
+        "type": "Expression*"
+      },
+      {
+        "id": 203,
+        "name": "definition_key",
+        "type": "MeasureDefinitionKey"
+      }
+    ],
+    "finalize_deserialization": [
+      "if (!result->definition_key.HasInstance()) {",
+      "\tthrow SerializationException(\"Measure type definition key must contain a bound instance\");",
+      "}"
+    ]
+  },
+  {
     "class": "StructTypeInfo",
     "base": "ExtraTypeInfo",
     "enum": "STRUCT_TYPE_INFO",

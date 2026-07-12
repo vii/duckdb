@@ -323,6 +323,48 @@
     ]
   },
   {
+    "class": "MeasureDefinitionExpression",
+    "base": "ParsedExpression",
+    "enum": "MEASURE_DEFINITION",
+    "members": [
+      {
+        "id": 200,
+        "name": "measure_expression",
+        "type": "ParsedExpression*",
+        "default": "nullptr"
+      },
+      {
+        "id": 201,
+        "name": "definition_key",
+        "type": "MeasureDefinitionKey",
+        "equals_skip": true,
+        "hash_skip": true
+      }
+    ],
+    "finalize_deserialization": [
+      "if (!result->definition_key.HasLineage() || result->definition_key.HasInstance()) {",
+      "\tthrow SerializationException(\"Parsed measure definition key must contain only a lineage\");",
+      "}"
+    ]
+  },
+  {
+    "class": "MeasureContextShiftExpression",
+    "base": "ParsedExpression",
+    "enum": "MEASURE_CONTEXT_SHIFT",
+    "members": [
+      {
+        "id": 200,
+        "name": "child",
+        "type": "ParsedExpression*"
+      },
+      {
+        "id": 201,
+        "name": "modifiers",
+        "type": "vector<MeasureContextModifier>"
+      }
+    ]
+  },
+  {
     "class": "OperatorExpression",
     "base": "ParsedExpression",
     "enum": "OPERATOR",

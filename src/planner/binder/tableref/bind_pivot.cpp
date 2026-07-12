@@ -9,6 +9,7 @@
 #include "duckdb/parser/expression/conjunction_expression.hpp"
 #include "duckdb/parser/expression/constant_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/measure_definition_expression.hpp"
 #include "duckdb/parser/expression/star_expression.hpp"
 #include "duckdb/common/types/value_map.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
@@ -16,6 +17,7 @@
 #include "duckdb/planner/tableref/bound_pivotref.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/main/client_config.hpp"
+#include "duckdb/common/error_data.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/type_catalog_entry.hpp"
 #include "duckdb/main/query_result.hpp"
@@ -101,6 +103,24 @@ struct ReplacePivotAggregateOperator {
 template <class OP>
 void TemplatedHandlePivotAggregate(ClientContext &context, unique_ptr<ParsedExpression> &expr,
                                    typename OP::TYPE &aggregates) {
+	if (expr->GetExpressionClass() == ExpressionClass::MEASURE_DEFINITION) {
+		auto &measure = expr->Cast<MeasureDefinitionExpression>();
+		if (!measure.measure_expression) {
+			throw BinderException(*expr, "PIVOT measure definition must have a measure expression");
+		}
+		auto &measure_name = measure.GetAlias().GetIdentifierName();
+		auto measure_definition = measure.measure_expression->ToString();
+		try {
+			TemplatedHandlePivotAggregate<OP>(context, measure.measure_expression, aggregates);
+		} catch (Exception &ex) {
+			ErrorData error(ex);
+			throw BinderException(*expr,
+			                      "Invalid pivot measure \"%s\".\nDefinition: MEASURE %s:%s\nOriginal "
+			                      "error: %s",
+			                      measure_name, measure_name, measure_definition, error.RawMessage());
+		}
+		return;
+	}
 	if (expr->GetExpressionType() == ExpressionType::FUNCTION) {
 		auto &aggr_function = expr->Cast<FunctionExpression>();
 
@@ -188,6 +208,7 @@ static unique_ptr<SelectNode> PivotFilteredAggregate(ClientContext &context, Piv
 		}
 		for (auto &aggregate : ref.aggregates) {
 			auto copied_aggr = aggregate->Copy();
+			MeasureDefinitionExpression::ForkLineagesInExpression(*copied_aggr);
 
 			vector<reference<FunctionExpression>> aggregates;
 			ExtractPivotAggregateExpression(context, copied_aggr, aggregates);
@@ -373,6 +394,7 @@ static unique_ptr<SelectNode> PivotFinalOperator(PivotBindState &bind_state, Piv
 	for (idx_t pivot_idx = 0; pivot_idx < bound_pivot->bound_pivot_values.size(); pivot_idx++) {
 		for (idx_t aggr_idx = 0; aggr_idx < ref.aggregates.size(); aggr_idx++) {
 			auto aggr = ref.aggregates[aggr_idx]->Copy();
+			MeasureDefinitionExpression::ForkLineagesInExpression(*aggr);
 			auto &pivot_aggr_name = aggregate_names[aggr_name_idx++];
 			// replace column ref with name
 			ReplacePivotColumnRef(*aggr, pivot_aggr_name);

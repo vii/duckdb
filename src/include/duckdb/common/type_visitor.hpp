@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/common/types.hpp"
+#include "duckdb/common/extra_type_info.hpp"
 
 namespace duckdb {
 
@@ -20,6 +21,8 @@ struct TypeVisitor {
 
 	template <class F>
 	static LogicalType VisitReplace(const LogicalType &type, F &&func);
+
+	static LogicalType ReconstructMeasureType(const LogicalType &type, LogicalType measure_output_type);
 };
 
 template <class F>
@@ -76,6 +79,13 @@ inline LogicalType TypeVisitor::VisitReplace(const LogicalType &type, F &&func) 
 		const auto &key = MapType::KeyType(type);
 		const auto &value = MapType::ValueType(type);
 		return func(LogicalType::MAP(VisitReplace(key, func), VisitReplace(value, func)));
+	}
+	case LogicalTypeId::MEASURE_TYPE: {
+		if (!type.AuxInfo()) {
+			return func(type);
+		}
+		const auto &measure_output_type = MeasureTypeInfo::MeasureOutputType(type);
+		return func(ReconstructMeasureType(type, VisitReplace(measure_output_type, func)));
 	}
 	default:
 		return func(type);

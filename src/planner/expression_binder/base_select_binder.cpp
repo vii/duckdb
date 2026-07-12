@@ -1,5 +1,6 @@
 #include "duckdb/planner/expression_binder/base_select_binder.hpp"
 
+#include "duckdb/common/extra_type_info.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/expression/columnref_expression.hpp"
 #include "duckdb/parser/expression/operator_expression.hpp"
@@ -11,6 +12,8 @@
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/query_node/bound_select_node.hpp"
 #include "duckdb/planner/expression_binder/select_bind_state.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/parser/parsed_expression_iterator.hpp"
 
 namespace duckdb {
 
@@ -33,11 +36,106 @@ BindResult BaseSelectBinder::BindExpression(unique_ptr<ParsedExpression> &expr_p
 		return BindColumnRef(expr_ptr, depth, root_expression);
 	case ExpressionClass::DEFAULT:
 		return BindResult(BinderException::Unsupported(expr, "SELECT clause cannot contain DEFAULT clause"));
+	case ExpressionClass::MEASURE_DEFINITION:
+		return BindMeasureDefinition(expr.Cast<MeasureDefinitionExpression>(), depth);
 	case ExpressionClass::WINDOW:
 		return BindWindowExpression(expr.Cast<WindowExpression>(), depth);
 	default:
 		return ExpressionBinder::BindExpression(expr_ptr, depth, root_expression);
 	}
+}
+
+static void InlineMeasureAggregateReferences(unique_ptr<Expression> &expr, BoundSelectNode &measure_node) {
+	if (expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		auto &col_ref = expr->Cast<BoundColumnRefExpression>();
+		if (col_ref.Binding().table_index == measure_node.aggregate_index) {
+			auto aggregate_idx = col_ref.Binding().column_index;
+			if (aggregate_idx >= measure_node.aggregates.size()) {
+				throw InternalException("Measure aggregate reference out of range");
+			}
+			expr = measure_node.aggregates[aggregate_idx]->Copy();
+			return;
+		}
+	}
+	ExpressionIterator::EnumerateChildren(
+	    *expr, [&](unique_ptr<Expression> &child) { InlineMeasureAggregateReferences(child, measure_node); });
+}
+
+static void ExpandMeasureAliasReferences(unique_ptr<ParsedExpression> &expr, BoundSelectNode &node,
+                                         unordered_set<idx_t> &visited_measure_aliases) {
+	if (expr->GetExpressionClass() == ExpressionClass::COLUMN_REF) {
+		auto &col_ref = expr->Cast<ColumnRefExpression>();
+		if (!col_ref.IsQualified()) {
+			auto alias_entry = node.bind_state.alias_map.find(col_ref.ColumnNames()[0]);
+			if (alias_entry != node.bind_state.alias_map.end()) {
+				auto alias_index = alias_entry->second;
+				if (alias_index >= node.bound_column_count) {
+					throw BinderException("Column \"%s\" referenced that exists in the SELECT clause - but this "
+					                      "column cannot be referenced before it is defined",
+					                      col_ref.ColumnNames()[0]);
+				}
+
+				auto &alias_expr = *node.bind_state.original_expressions[alias_index];
+				if (alias_expr.GetExpressionClass() == ExpressionClass::MEASURE_DEFINITION) {
+					if (visited_measure_aliases.find(alias_index) != visited_measure_aliases.end()) {
+						throw BinderException("Measure \"%s\" cannot recursively reference itself",
+						                      col_ref.ColumnNames()[0]);
+					}
+					auto &measure_alias = alias_expr.Cast<MeasureDefinitionExpression>();
+					D_ASSERT(measure_alias.measure_expression);
+					visited_measure_aliases.insert(alias_index);
+					expr = measure_alias.measure_expression->Copy();
+					ExpandMeasureAliasReferences(expr, node, visited_measure_aliases);
+					visited_measure_aliases.erase(alias_index);
+					return;
+				}
+			}
+		}
+	}
+
+	ParsedExpressionIterator::EnumerateChildren(*expr, [&](unique_ptr<ParsedExpression> &child) {
+		ExpandMeasureAliasReferences(child, node, visited_measure_aliases);
+	});
+}
+
+BindResult BaseSelectBinder::BindMeasureDefinition(MeasureDefinitionExpression &expr, idx_t depth) {
+	if (!expr.measure_expression) {
+		return BindResult(
+		    BinderException::Unsupported(expr, "MEASURE_DEFINITION expression must have a measure expression"));
+	}
+
+	BoundSelectNode measure_node;
+	measure_node.projection_index = binder.GenerateTableIndex();
+	measure_node.group_index = binder.GenerateTableIndex();
+	measure_node.aggregate_index = binder.GenerateTableIndex();
+	measure_node.groupings_index = binder.GenerateTableIndex();
+	measure_node.window_index = binder.GenerateTableIndex();
+	measure_node.prune_index = binder.GenerateTableIndex();
+
+	BaseSelectBinder measure_binder(binder, context, measure_node);
+	measure_binder.bind_measure_columns = true;
+	auto &measure_name = expr.GetAlias().GetIdentifierName();
+	auto original_measure_expression = expr.measure_expression->ToString();
+	auto measure_expression = expr.measure_expression->Copy();
+	unordered_set<idx_t> visited_measure_aliases;
+	ExpandMeasureAliasReferences(measure_expression, node, visited_measure_aliases);
+	auto expanded_measure_expression = measure_expression->ToString();
+	auto result = measure_binder.BindExpression(measure_expression, depth, false);
+	if (result.HasError()) {
+		return BindResult(StringUtil::Format("Failed to bind measure \"%s\".\nDefinition: MEASURE %s:%s\nExpanded "
+		                                     "definition: %s\nOriginal error: %s",
+		                                     measure_name, measure_name, original_measure_expression,
+		                                     expanded_measure_expression, result.error.RawMessage()));
+	}
+
+	InlineMeasureAggregateReferences(result.expression, measure_node);
+	if (result.expression->HasSubquery()) {
+		return BindResult(BinderException::Unsupported(expr, "subqueries are not supported in MEASURE definitions"));
+	}
+	auto definition_key = expr.DefinitionKey().BindNewInstance();
+	auto measure_type = LogicalType::MEASURE_TYPE(result.expression->GetReturnType(), measure_name,
+	                                             result.expression->Copy(), definition_key);
+	return BindResult(make_uniq<BoundConstantExpression>(Value(measure_type)));
 }
 
 ProjectionIndex BaseSelectBinder::TryBindGroup(ParsedExpression &expr) {
@@ -73,7 +171,12 @@ ProjectionIndex BaseSelectBinder::TryBindGroup(ParsedExpression &expr) {
 }
 
 BindResult BaseSelectBinder::BindColumnRef(unique_ptr<ParsedExpression> &expr_ptr, idx_t depth, bool root_expression) {
-	return ExpressionBinder::BindExpression(expr_ptr, depth);
+	auto result = ExpressionBinder::BindExpression(expr_ptr, depth);
+	if (bind_measure_columns && !result.HasError() &&
+	    result.expression->GetReturnType().id() == LogicalTypeId::MEASURE_TYPE) {
+		result.expression = MeasureTypeInfo::BoundMeasureExpression(result.expression->GetReturnType())->Copy();
+	}
+	return result;
 }
 
 BindResult BaseSelectBinder::BindGroupingFunction(OperatorExpression &op, idx_t depth) {

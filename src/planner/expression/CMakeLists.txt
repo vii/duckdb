@@ -16,6 +16,7 @@ add_library_unity(
   bound_parameter_expression.cpp
   bound_reference_expression.cpp
   bound_subquery_expression.cpp
+  bound_measure_context_shift_expression.cpp
   bound_unnest_expression.cpp
   bound_window_expression.cpp
   legacy_bound_between_expression.cpp

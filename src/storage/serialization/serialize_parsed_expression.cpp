@@ -60,6 +60,12 @@ unique_ptr<ParsedExpression> ParsedExpression::Deserialize(Deserializer &deseria
 	case ExpressionClass::LAMBDA_REF:
 		result = LambdaRefExpression::Deserialize(deserializer);
 		break;
+	case ExpressionClass::MEASURE_CONTEXT_SHIFT:
+		result = MeasureContextShiftExpression::Deserialize(deserializer);
+		break;
+	case ExpressionClass::MEASURE_DEFINITION:
+		result = MeasureDefinitionExpression::Deserialize(deserializer);
+		break;
 	case ExpressionClass::OPERATOR:
 		result = OperatorExpression::Deserialize(deserializer);
 		break;
@@ -228,6 +234,35 @@ unique_ptr<ParsedExpression> LambdaRefExpression::Deserialize(Deserializer &dese
 	auto lambda_idx = deserializer.ReadPropertyWithDefault<idx_t>(200, "lambda_idx");
 	auto column_name = deserializer.ReadPropertyWithDefault<Identifier>(201, "column_name");
 	auto result = duckdb::unique_ptr<LambdaRefExpression>(new LambdaRefExpression(lambda_idx, std::move(column_name)));
+	return std::move(result);
+}
+
+void MeasureContextShiftExpression::Serialize(Serializer &serializer) const {
+	ParsedExpression::Serialize(serializer);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(200, "child", child);
+	serializer.WritePropertyWithDefault<vector<MeasureContextModifier>>(201, "modifiers", modifiers);
+}
+
+unique_ptr<ParsedExpression> MeasureContextShiftExpression::Deserialize(Deserializer &deserializer) {
+	auto result = duckdb::unique_ptr<MeasureContextShiftExpression>(new MeasureContextShiftExpression());
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(200, "child", result->child);
+	deserializer.ReadPropertyWithDefault<vector<MeasureContextModifier>>(201, "modifiers", result->modifiers);
+	return std::move(result);
+}
+
+void MeasureDefinitionExpression::Serialize(Serializer &serializer) const {
+	ParsedExpression::Serialize(serializer);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(200, "measure_expression", measure_expression, nullptr);
+	serializer.WriteProperty<MeasureDefinitionKey>(201, "definition_key", definition_key);
+}
+
+unique_ptr<ParsedExpression> MeasureDefinitionExpression::Deserialize(Deserializer &deserializer) {
+	auto result = duckdb::unique_ptr<MeasureDefinitionExpression>(new MeasureDefinitionExpression());
+	deserializer.ReadPropertyWithExplicitDefault<unique_ptr<ParsedExpression>>(200, "measure_expression", result->measure_expression, nullptr);
+	deserializer.ReadProperty<MeasureDefinitionKey>(201, "definition_key", result->definition_key);
+	if (!result->definition_key.HasLineage() || result->definition_key.HasInstance()) {
+		throw SerializationException("Parsed measure definition key must contain only a lineage");
+	}
 	return std::move(result);
 }
 

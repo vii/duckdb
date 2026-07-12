@@ -11,6 +11,8 @@
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/planner/bound_result_modifier.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
+#include "duckdb/parser/expression/measure_context_shift_expression.hpp"
+#include "duckdb/planner/expression/bound_measure_context_shift_expression.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
 #include "duckdb/parser/parsed_data/sample_options.hpp"
@@ -113,6 +115,20 @@ BoundLimitNode BoundLimitNode::Deserialize(Deserializer &deserializer) {
 	auto constant_percentage = deserializer.ReadProperty<double>(102, "constant_percentage");
 	auto expression = deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(103, "expression");
 	BoundLimitNode result(type, constant_integer, constant_percentage, std::move(expression));
+	return result;
+}
+
+void BoundMeasureContextModifier::Serialize(Serializer &serializer) const {
+	serializer.WriteProperty<MeasureContextModifierKind>(100, "kind", kind);
+	serializer.WritePropertyWithDefault<unique_ptr<Expression>>(101, "dimension", dimension);
+	serializer.WritePropertyWithDefault<unique_ptr<Expression>>(102, "value", value);
+}
+
+BoundMeasureContextModifier BoundMeasureContextModifier::Deserialize(Deserializer &deserializer) {
+	BoundMeasureContextModifier result;
+	deserializer.ReadProperty<MeasureContextModifierKind>(100, "kind", result.kind);
+	deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(101, "dimension", result.dimension);
+	deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(102, "value", result.value);
 	return result;
 }
 
@@ -378,6 +394,20 @@ JoinCondition JoinCondition::Deserialize(Deserializer &deserializer) {
 	auto right = deserializer.ReadPropertyWithDefault<unique_ptr<Expression>>(101, "right");
 	auto comparison = deserializer.ReadProperty<ExpressionType>(102, "comparison");
 	JoinCondition result(std::move(left), std::move(right), comparison);
+	return result;
+}
+
+void MeasureContextModifier::Serialize(Serializer &serializer) const {
+	serializer.WriteProperty<MeasureContextModifierKind>(100, "kind", kind);
+	serializer.WritePropertyWithDefault<string>(101, "dimension", dimension);
+	serializer.WritePropertyWithDefault<unique_ptr<ParsedExpression>>(102, "value", value);
+}
+
+MeasureContextModifier MeasureContextModifier::Deserialize(Deserializer &deserializer) {
+	MeasureContextModifier result;
+	deserializer.ReadProperty<MeasureContextModifierKind>(100, "kind", result.kind);
+	deserializer.ReadPropertyWithDefault<string>(101, "dimension", result.dimension);
+	deserializer.ReadPropertyWithDefault<unique_ptr<ParsedExpression>>(102, "value", result.value);
 	return result;
 }
 

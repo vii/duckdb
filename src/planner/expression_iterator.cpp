@@ -105,6 +105,19 @@ void ExpressionIterator::EnumerateChildren(Expression &expr,
 		callback(unnest_expr.ChildMutable());
 		break;
 	}
+	case ExpressionClass::BOUND_MEASURE_CONTEXT_SHIFT: {
+		auto &shift_expr = expr.Cast<BoundMeasureContextShiftExpression>();
+		callback(shift_expr.child);
+		for (auto &modifier : shift_expr.modifiers) {
+			if (modifier.dimension) {
+				callback(modifier.dimension);
+			}
+			if (modifier.value) {
+				callback(modifier.value);
+			}
+		}
+		break;
+	}
 	case ExpressionClass::BOUND_COLUMN_REF:
 	case ExpressionClass::BOUND_LAMBDA_REF:
 	case ExpressionClass::BOUND_CONSTANT:
