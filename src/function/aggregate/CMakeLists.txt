@@ -1,4 +1,5 @@
 add_subdirectory(distributive)
+add_subdirectory(measure)
 
 add_library_unity(duckdb_func_aggr OBJECT sorted_aggregate_function.cpp)
 set(ALL_OBJECT_FILES

@@ -8,6 +8,7 @@
 #include "duckdb/common/type_visitor.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/function/aggregate_function.hpp"
+#include "duckdb/function/aggregate/measure_functions.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -1131,6 +1132,17 @@ FunctionBinder::ResolveFunction(const AggregateFunction &function, vector<unique
 		const auto &varargs_type = function.GetVarArgs();
 		for (idx_t i = function.GetSignature().GetParameterCount(); i < children.size(); i++) {
 			bound_function.GetArguments().push_back(varargs_type);
+		}
+	}
+
+	// Measure values are planner-only. The invocation placeholder is the only
+	// aggregate allowed to consume one, and mandatory lowering removes it before
+	// physical planning.
+	if (!MeasureAggFun::IsFunction(bound_function)) {
+		for (auto &child : children) {
+			if (child->GetReturnType().id() == LogicalTypeId::MEASURE_TYPE) {
+				throw BinderException("MEASURE columns cannot be aggregated with %s", bound_function.GetName());
+			}
 		}
 	}
 

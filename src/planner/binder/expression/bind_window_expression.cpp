@@ -2,6 +2,7 @@
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/window_function_catalog_entry.hpp"
 #include "duckdb/function/function_binder.hpp"
+#include "duckdb/function/aggregate/measure_functions.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_macro_catalog_entry.hpp"
 #include "duckdb/main/database.hpp"
@@ -243,6 +244,9 @@ BindResult BaseSelectBinder::BindWindowExpression(WindowExpression &window, idx_
 		if (!window_bound_aggregate) {
 			error.AddQueryLocation(window);
 			error.Throw();
+		}
+		if (MeasureAggFun::IsFunction(window_bound_aggregate->Function())) {
+			throw BinderException(error_context, "MEASURE_AGG cannot be used as a window function");
 		}
 
 		// create the aggregate

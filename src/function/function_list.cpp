@@ -1,6 +1,7 @@
 #include "duckdb/function/function_list.hpp"
 
 #include "duckdb/function/aggregate/distributive_functions.hpp"
+#include "duckdb/function/aggregate/measure_functions.hpp"
 #include "duckdb/function/scalar/compressed_materialization_functions.hpp"
 #include "duckdb/function/scalar/date_functions.hpp"
 #include "duckdb/function/scalar/generic_functions.hpp"
@@ -200,6 +201,7 @@ static const StaticFunctionDefinition function[] = {
 	DUCKDB_AGGREGATE_FUNCTION_SET(MaxFun),
 	DUCKDB_SCALAR_FUNCTION_SET(MD5Fun),
 	DUCKDB_SCALAR_FUNCTION_SET(MD5NumberFun),
+	DUCKDB_AGGREGATE_FUNCTION_SET(MeasureAggFun),
 	DUCKDB_AGGREGATE_FUNCTION_SET(MinFun),
 	DUCKDB_SCALAR_FUNCTION_SET_ALIAS(ModFun),
 	DUCKDB_SCALAR_FUNCTION_SET_ALIAS(MultiplyFun),

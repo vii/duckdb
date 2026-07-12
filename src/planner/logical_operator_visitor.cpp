@@ -274,6 +274,10 @@ void LogicalOperatorVisitor::VisitExpression(unique_ptr<Expression> *expression)
 	case ExpressionClass::BOUND_UNNEST:
 		result = VisitReplace(expr.Cast<BoundUnnestExpression>(), expression);
 		break;
+	case ExpressionClass::BOUND_MEASURE_CONTEXT_SHIFT:
+		// Planner-only wrapper. It has no replacement hook of its own; visitors
+		// operate on the measure, dimensions and values through its children.
+		break;
 	default:
 		throw InternalException("Unrecognized expression type in logical operator visitor");
 	}

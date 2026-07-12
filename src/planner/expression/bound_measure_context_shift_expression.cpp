@@ -1,6 +1,7 @@
 #include "duckdb/planner/expression/bound_measure_context_shift_expression.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/types/hash.hpp"
 #include "duckdb/parser/keyword_helper.hpp"
 
 namespace duckdb {
@@ -53,6 +54,14 @@ string BoundMeasureContextShiftExpression::ToString() const {
 		result += modifiers[i].ToString();
 	}
 	result += ")";
+	return result;
+}
+
+hash_t BoundMeasureContextShiftExpression::Hash() const {
+	auto result = Expression::Hash();
+	for (auto &modifier : modifiers) {
+		result = CombineHash(result, duckdb::Hash(modifier.kind));
+	}
 	return result;
 }
 

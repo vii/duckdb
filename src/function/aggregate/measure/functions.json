@@ -1,0 +1,10 @@
+[
+    {
+        "name": "measure_agg",
+        "parameters": "m",
+        "description": "Evaluates a measure in the current context.",
+        "example": "measure_agg(m)",
+        "type": "aggregate_function_set",
+        "extra_functions": ["static bool IsFunction(const BoundAggregateFunction &function);"]
+    }
+]

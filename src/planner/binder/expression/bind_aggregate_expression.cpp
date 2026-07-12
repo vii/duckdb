@@ -2,6 +2,7 @@
 #include "duckdb/common/operator/cast_operators.hpp"
 #include "duckdb/common/pair.hpp"
 #include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/function/aggregate/measure_functions.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/main/config.hpp"
@@ -320,6 +321,17 @@ BindResult BaseSelectBinder::BindAggregate(FunctionExpression &aggr, AggregateFu
 		error = BinderException(msg);
 		error.AddQueryLocation(aggr);
 		error.Throw();
+	}
+	if (MeasureAggFun::IsFunction(aggregate->Function())) {
+		if (aggr.Distinct()) {
+			throw BinderException("MEASURE_AGG does not support DISTINCT");
+		}
+		if (order_bys && !order_bys->orders.empty()) {
+			throw BinderException("MEASURE_AGG does not support aggregate ORDER BY");
+		}
+		if (aggr.ExportState()) {
+			throw BinderException("MEASURE_AGG does not support EXPORT_STATE");
+		}
 	}
 
 	// attach the ORDER BY before the state export: an ordered aggregate's exported type depends on the ORDER BY keys

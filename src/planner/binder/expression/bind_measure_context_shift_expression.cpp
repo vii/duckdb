@@ -55,7 +55,7 @@ BindResult ExpressionBinder::BindExpression(MeasureContextShiftExpression &expr,
 		// chained shifts compose: (m AT (a)) AT (b) applies a, then b
 		auto &inner = child->Cast<BoundMeasureContextShiftExpression>();
 		for (auto &bound_modifier : bound_modifiers) {
-			inner.modifiers.push_back(std::move(bound_modifier));
+			inner.ModifiersMutable().push_back(std::move(bound_modifier));
 		}
 		return BindResult(std::move(child));
 	}

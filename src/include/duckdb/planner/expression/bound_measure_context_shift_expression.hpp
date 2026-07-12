@@ -30,10 +30,10 @@ struct BoundMeasureContextModifier {
 	static BoundMeasureContextModifier Deserialize(Deserializer &deserializer);
 };
 
-//! Bound form of cse AT (modifiers). This node only exists between binding the
-//! AT expression and binding the enclosing MEASURE_AGG call, which absorbs the
-//! modifiers into its bind data. The measure rewriter rejects any instance that
-//! survives to the optimizer, so it never reaches execution.
+//! Bound form of a measure expression AT (modifiers). MEASURE_AGG retains this wrapper as its
+//! expression child so the measure, dimensions and values have one ownership
+//! path through ordinary expression copying, serialization and visitation.
+//! Mandatory measure lowering removes it before physical planning.
 class BoundMeasureContextShiftExpression : public Expression {
 public:
 	static constexpr const ExpressionClass TYPE = ExpressionClass::BOUND_MEASURE_CONTEXT_SHIFT;
@@ -42,14 +42,23 @@ public:
 	BoundMeasureContextShiftExpression(unique_ptr<Expression> child,
 	                                   vector<BoundMeasureContextModifier> modifiers);
 
-	//! The measure-typed expression the shift applies to
-	unique_ptr<Expression> child;
-	//! Context modifiers, applied in sequence
-	vector<BoundMeasureContextModifier> modifiers;
+	const Expression &Child() const {
+		return *child;
+	}
+	unique_ptr<Expression> &ChildMutable() {
+		return child;
+	}
+	const vector<BoundMeasureContextModifier> &Modifiers() const {
+		return modifiers;
+	}
+	vector<BoundMeasureContextModifier> &ModifiersMutable() {
+		return modifiers;
+	}
 
 public:
 	bool IsFoldable() const override;
 	string ToString() const override;
+	hash_t Hash() const override;
 
 	bool Equals(const BaseExpression &other) const override;
 
@@ -57,6 +66,12 @@ public:
 
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<Expression> Deserialize(Deserializer &deserializer);
+
+private:
+	//! The measure-typed expression the shift applies to
+	unique_ptr<Expression> child;
+	//! Context modifiers, applied in sequence
+	vector<BoundMeasureContextModifier> modifiers;
 };
 
 } // namespace duckdb
