@@ -1,6 +1,7 @@
 #include "duckdb/common/enum_util.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/parser/expression_map.hpp"
+#include "duckdb/parser/expression/measure_definition_expression.hpp"
 #include "duckdb/parser/peg/ast/distinct_clause.hpp"
 #include "duckdb/parser/peg/ast/join_prefix.hpp"
 #include "duckdb/parser/peg/ast/join_qualifier.hpp"
@@ -1844,6 +1845,14 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformColIdExpression(PEG
                                                                              unique_ptr<ParsedExpression> expression) {
 	expression->SetAlias(col_id);
 	return expression;
+}
+
+unique_ptr<ParsedExpression>
+PEGTransformerFactory::TransformMeasureExpression(PEGTransformer &transformer, const Identifier &col_id,
+                                                  unique_ptr<ParsedExpression> expression) {
+	auto result = make_uniq<MeasureDefinitionExpression>(std::move(expression));
+	result->SetAlias(col_id);
+	return std::move(result);
 }
 
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformExpressionAsCollabel(

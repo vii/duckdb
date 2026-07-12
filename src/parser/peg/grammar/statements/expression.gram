@@ -260,20 +260,28 @@ ExponentiationExpression <- CollateExpression ExponentiationExpressionTail*
 ExponentiationExpressionTail <- ExponentOperator CollateExpression
 ExponentOperator <- '^' / '**'
 # LEVEL 13
-CollateExpression <- AtTimeZoneExpression CollateExpressionTail*
-CollateExpressionTail <- CollateOperator AtTimeZoneExpression
+CollateExpression <- MeasureContextShiftExpression CollateExpressionTail*
+CollateExpressionTail <- CollateOperator MeasureContextShiftExpression
 CollateOperator <- 'COLLATE'
 # LEVEL 14
+MeasureContextShiftExpression <- AtTimeZoneExpression MeasureContextShiftTail*
+MeasureContextShiftTail <- 'AT' Parens(List(MeasureContextModifier))
+MeasureContextModifier <- MeasureContextSet / MeasureContextAllDimension / MeasureContextAll / MeasureContextWhere
+MeasureContextSet <- 'SET' ColId '=' Expression
+MeasureContextAllDimension <- 'ALL' ColId
+MeasureContextAll <- 'ALL'
+MeasureContextWhere <- 'WHERE' Expression
+# LEVEL 15
 AtTimeZoneExpression <- PrefixExpression AtTimeZoneExpressionTail*
 AtTimeZoneExpressionTail <- AtTimeZoneOperator PrefixExpression
 AtTimeZoneOperator <- 'AT' 'TIME' 'ZONE'
-# LEVEL 15
+# LEVEL 16
 PrefixExpression <- PrefixOperator* BaseExpression
 PrefixOperator <- QualifiedOperator / MinusPrefixOperator / PlusPrefixOperator / TildePrefixOperator
 MinusPrefixOperator <- '-'
 PlusPrefixOperator <- '+'
 TildePrefixOperator <- '~'
-# LEVEL 16 (Highest)
+# LEVEL 17 (Highest)
 BaseExpression <- SingleExpression IndirectionList?
 IndirectionList <- Indirection+
 

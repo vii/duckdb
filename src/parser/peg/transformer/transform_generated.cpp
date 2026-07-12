@@ -6471,7 +6471,7 @@ unique_ptr<TransformResultValue> PEGTransformerFactory::TransformExponentOperato
 unique_ptr<TransformResultValue> PEGTransformerFactory::TransformCollateExpressionInternal(PEGTransformer &transformer,
                                                                                            ParseResult &parse_result) {
 	auto &list_pr = parse_result.Cast<ListParseResult>();
-	auto at_time_zone_expression = transformer.Transform<unique_ptr<ParsedExpression>>(list_pr.GetChild(0));
+	auto measure_context_shift_expression = transformer.Transform<unique_ptr<ParsedExpression>>(list_pr.GetChild(0));
 	optional<vector<unique_ptr<ParsedExpression>>> collate_expression_tail {};
 	auto &collate_expression_tail_opt = list_pr.GetChild(1).Cast<OptionalParseResult>();
 	if (collate_expression_tail_opt.HasResult()) {
@@ -6485,17 +6485,95 @@ unique_ptr<TransformResultValue> PEGTransformerFactory::TransformCollateExpressi
 		}
 		collate_expression_tail = std::move(collate_expression_tail_value);
 	}
-	auto result =
-	    TransformCollateExpression(transformer, std::move(at_time_zone_expression), std::move(collate_expression_tail));
+	auto result = TransformCollateExpression(transformer, std::move(measure_context_shift_expression),
+	                                         std::move(collate_expression_tail));
 	return make_uniq<TypedTransformResult<unique_ptr<ParsedExpression>>>(std::move(result));
 }
 
 unique_ptr<TransformResultValue>
 PEGTransformerFactory::TransformCollateExpressionTailInternal(PEGTransformer &transformer, ParseResult &parse_result) {
 	auto &list_pr = parse_result.Cast<ListParseResult>();
-	auto at_time_zone_expression = transformer.Transform<unique_ptr<ParsedExpression>>(list_pr.GetChild(1));
-	auto result = TransformCollateExpressionTail(transformer, std::move(at_time_zone_expression));
+	auto measure_context_shift_expression = transformer.Transform<unique_ptr<ParsedExpression>>(list_pr.GetChild(1));
+	auto result = TransformCollateExpressionTail(transformer, std::move(measure_context_shift_expression));
 	return make_uniq<TypedTransformResult<unique_ptr<ParsedExpression>>>(std::move(result));
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::TransformMeasureContextShiftExpressionInternal(PEGTransformer &transformer,
+                                                                      ParseResult &parse_result) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
+	auto at_time_zone_expression = transformer.Transform<unique_ptr<ParsedExpression>>(list_pr.GetChild(0));
+	optional<vector<vector<MeasureContextModifier>>> measure_context_shift_tail {};
+	auto &measure_context_shift_tail_opt = list_pr.GetChild(1).Cast<OptionalParseResult>();
+	if (measure_context_shift_tail_opt.HasResult()) {
+		vector<vector<MeasureContextModifier>> measure_context_shift_tail_value;
+		auto &measure_context_shift_tail_value_repeat_1 =
+		    measure_context_shift_tail_opt.GetResult().Cast<RepeatParseResult>();
+		for (auto &measure_context_shift_tail_value_item_1 : measure_context_shift_tail_value_repeat_1.GetChildren()) {
+			auto measure_context_shift_tail_value_value_1 =
+			    transformer.Transform<vector<MeasureContextModifier>>(measure_context_shift_tail_value_item_1.get());
+			measure_context_shift_tail_value.push_back(std::move(measure_context_shift_tail_value_value_1));
+		}
+		measure_context_shift_tail = std::move(measure_context_shift_tail_value);
+	}
+	auto result = TransformMeasureContextShiftExpression(transformer, std::move(at_time_zone_expression),
+	                                                     std::move(measure_context_shift_tail));
+	return make_uniq<TypedTransformResult<unique_ptr<ParsedExpression>>>(std::move(result));
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::TransformMeasureContextShiftTailInternal(PEGTransformer &transformer,
+                                                                ParseResult &parse_result) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
+	vector<MeasureContextModifier> measure_context_modifier;
+	auto measure_context_modifier_items = ExtractParseResultsFromList(ExtractResultFromParens(list_pr.GetChild(1)));
+	for (auto &measure_context_modifier_item : measure_context_modifier_items) {
+		auto measure_context_modifier_value =
+		    transformer.Transform<MeasureContextModifier>(measure_context_modifier_item.get());
+		measure_context_modifier.push_back(std::move(measure_context_modifier_value));
+	}
+	auto result = TransformMeasureContextShiftTail(transformer, std::move(measure_context_modifier));
+	return make_uniq<TypedTransformResult<vector<MeasureContextModifier>>>(std::move(result));
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::TransformMeasureContextModifierInternal(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
+	auto &choice_pr = list_pr.Child<ChoiceParseResult>(0);
+	auto result = transformer.Transform<MeasureContextModifier>(choice_pr.GetResult());
+	return make_uniq<TypedTransformResult<MeasureContextModifier>>(std::move(result));
+}
+
+unique_ptr<TransformResultValue> PEGTransformerFactory::TransformMeasureContextSetInternal(PEGTransformer &transformer,
+                                                                                           ParseResult &parse_result) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
+	auto col_id = transformer.Transform<Identifier>(list_pr.GetChild(1));
+	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list_pr.GetChild(3));
+	auto result = TransformMeasureContextSet(transformer, col_id, std::move(expression));
+	return make_uniq<TypedTransformResult<MeasureContextModifier>>(std::move(result));
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::TransformMeasureContextAllDimensionInternal(PEGTransformer &transformer,
+                                                                   ParseResult &parse_result) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
+	auto col_id = transformer.Transform<Identifier>(list_pr.GetChild(1));
+	auto result = TransformMeasureContextAllDimension(transformer, col_id);
+	return make_uniq<TypedTransformResult<MeasureContextModifier>>(std::move(result));
+}
+
+unique_ptr<TransformResultValue> PEGTransformerFactory::TransformMeasureContextAllInternal(PEGTransformer &transformer,
+                                                                                           ParseResult &parse_result) {
+	auto result = TransformMeasureContextAll(transformer);
+	return make_uniq<TypedTransformResult<MeasureContextModifier>>(std::move(result));
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::TransformMeasureContextWhereInternal(PEGTransformer &transformer, ParseResult &parse_result) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
+	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list_pr.GetChild(1));
+	auto result = TransformMeasureContextWhere(transformer, std::move(expression));
+	return make_uniq<TypedTransformResult<MeasureContextModifier>>(std::move(result));
 }
 
 unique_ptr<TransformResultValue>
@@ -9665,6 +9743,15 @@ unique_ptr<TransformResultValue> PEGTransformerFactory::TransformAliasedExpressi
 	return make_uniq<TypedTransformResult<unique_ptr<ParsedExpression>>>(std::move(result));
 }
 
+unique_ptr<TransformResultValue> PEGTransformerFactory::TransformMeasureExpressionInternal(PEGTransformer &transformer,
+                                                                                           ParseResult &parse_result) {
+	auto &list_pr = parse_result.Cast<ListParseResult>();
+	auto col_id = transformer.Transform<Identifier>(list_pr.GetChild(1));
+	auto expression = transformer.Transform<unique_ptr<ParsedExpression>>(list_pr.GetChild(3));
+	auto result = TransformMeasureExpression(transformer, col_id, std::move(expression));
+	return make_uniq<TypedTransformResult<unique_ptr<ParsedExpression>>>(std::move(result));
+}
+
 unique_ptr<TransformResultValue> PEGTransformerFactory::TransformColIdExpressionInternal(PEGTransformer &transformer,
                                                                                          ParseResult &parse_result) {
 	auto &list_pr = parse_result.Cast<ListParseResult>();
@@ -10936,6 +11023,13 @@ void PEGTransformerFactory::RegisterGenerated() {
 	    {"ExponentOperator", &PEGTransformerFactory::TransformExponentOperatorInternal},
 	    {"CollateExpression", &PEGTransformerFactory::TransformCollateExpressionInternal},
 	    {"CollateExpressionTail", &PEGTransformerFactory::TransformCollateExpressionTailInternal},
+	    {"MeasureContextShiftExpression", &PEGTransformerFactory::TransformMeasureContextShiftExpressionInternal},
+	    {"MeasureContextShiftTail", &PEGTransformerFactory::TransformMeasureContextShiftTailInternal},
+	    {"MeasureContextModifier", &PEGTransformerFactory::TransformMeasureContextModifierInternal},
+	    {"MeasureContextSet", &PEGTransformerFactory::TransformMeasureContextSetInternal},
+	    {"MeasureContextAllDimension", &PEGTransformerFactory::TransformMeasureContextAllDimensionInternal},
+	    {"MeasureContextAll", &PEGTransformerFactory::TransformMeasureContextAllInternal},
+	    {"MeasureContextWhere", &PEGTransformerFactory::TransformMeasureContextWhereInternal},
 	    {"AtTimeZoneExpression", &PEGTransformerFactory::TransformAtTimeZoneExpressionInternal},
 	    {"AtTimeZoneExpressionTail", &PEGTransformerFactory::TransformAtTimeZoneExpressionTailInternal},
 	    {"PrefixOperator", &PEGTransformerFactory::TransformPrefixOperatorInternal},
@@ -11226,6 +11320,7 @@ void PEGTransformerFactory::RegisterGenerated() {
 	    {"FetchClause", &PEGTransformerFactory::TransformFetchClauseInternal},
 	    {"FetchValue", &PEGTransformerFactory::TransformFetchValueInternal},
 	    {"AliasedExpression", &PEGTransformerFactory::TransformAliasedExpressionInternal},
+	    {"MeasureExpression", &PEGTransformerFactory::TransformMeasureExpressionInternal},
 	    {"ColIdExpression", &PEGTransformerFactory::TransformColIdExpressionInternal},
 	    {"ExpressionAsCollabel", &PEGTransformerFactory::TransformExpressionAsCollabelInternal},
 	    {"ExpressionOptIdentifier", &PEGTransformerFactory::TransformExpressionOptIdentifierInternal},

@@ -1774,6 +1774,27 @@ static const TransformFrameOps COLLATE_EXPRESSION_OPS = {"CollateExpression",
 static const TransformFrameOps COLLATE_EXPRESSION_TAIL_OPS = {
     "CollateExpressionTail", &PEGTransformerFactory::InitializeCollateExpressionTailTrampoline,
     &PEGTransformerFactory::FinalizeCollateExpressionTailTrampoline};
+static const TransformFrameOps MEASURE_CONTEXT_SHIFT_EXPRESSION_OPS = {
+    "MeasureContextShiftExpression", &PEGTransformerFactory::InitializeMeasureContextShiftExpressionTrampoline,
+    &PEGTransformerFactory::FinalizeMeasureContextShiftExpressionTrampoline};
+static const TransformFrameOps MEASURE_CONTEXT_SHIFT_TAIL_OPS = {
+    "MeasureContextShiftTail", &PEGTransformerFactory::InitializeMeasureContextShiftTailTrampoline,
+    &PEGTransformerFactory::FinalizeMeasureContextShiftTailTrampoline};
+static const TransformFrameOps MEASURE_CONTEXT_MODIFIER_OPS = {
+    "MeasureContextModifier", &PEGTransformerFactory::InitializeMeasureContextModifierTrampoline,
+    &PEGTransformerFactory::FinalizeMeasureContextModifierTrampoline};
+static const TransformFrameOps MEASURE_CONTEXT_SET_OPS = {"MeasureContextSet",
+                                                          &PEGTransformerFactory::InitializeMeasureContextSetTrampoline,
+                                                          &PEGTransformerFactory::FinalizeMeasureContextSetTrampoline};
+static const TransformFrameOps MEASURE_CONTEXT_ALL_DIMENSION_OPS = {
+    "MeasureContextAllDimension", &PEGTransformerFactory::InitializeMeasureContextAllDimensionTrampoline,
+    &PEGTransformerFactory::FinalizeMeasureContextAllDimensionTrampoline};
+static const TransformFrameOps MEASURE_CONTEXT_ALL_OPS = {"MeasureContextAll",
+                                                          &PEGTransformerFactory::InitializeMeasureContextAllTrampoline,
+                                                          &PEGTransformerFactory::FinalizeMeasureContextAllTrampoline};
+static const TransformFrameOps MEASURE_CONTEXT_WHERE_OPS = {
+    "MeasureContextWhere", &PEGTransformerFactory::InitializeMeasureContextWhereTrampoline,
+    &PEGTransformerFactory::FinalizeMeasureContextWhereTrampoline};
 static const TransformFrameOps AT_TIME_ZONE_EXPRESSION_OPS = {
     "AtTimeZoneExpression", &PEGTransformerFactory::InitializeAtTimeZoneExpressionTrampoline,
     &PEGTransformerFactory::FinalizeAtTimeZoneExpressionTrampoline};
@@ -2617,6 +2638,9 @@ static const TransformFrameOps FETCH_VALUE_OPS = {"FetchValue", &PEGTransformerF
 static const TransformFrameOps ALIASED_EXPRESSION_OPS = {"AliasedExpression",
                                                          &PEGTransformerFactory::InitializeAliasedExpressionTrampoline,
                                                          &PEGTransformerFactory::FinalizeAliasedExpressionTrampoline};
+static const TransformFrameOps MEASURE_EXPRESSION_OPS = {"MeasureExpression",
+                                                         &PEGTransformerFactory::InitializeMeasureExpressionTrampoline,
+                                                         &PEGTransformerFactory::FinalizeMeasureExpressionTrampoline};
 static const TransformFrameOps COL_ID_EXPRESSION_OPS = {"ColIdExpression",
                                                         &PEGTransformerFactory::InitializeColIdExpressionTrampoline,
                                                         &PEGTransformerFactory::FinalizeColIdExpressionTrampoline};
@@ -3414,6 +3438,13 @@ const case_insensitive_map_t<const TransformFrameOps *> &PEGTransformerFactory::
 	    {"ExponentOperator", &EXPONENT_OPERATOR_OPS},
 	    {"CollateExpression", &COLLATE_EXPRESSION_OPS},
 	    {"CollateExpressionTail", &COLLATE_EXPRESSION_TAIL_OPS},
+	    {"MeasureContextShiftExpression", &MEASURE_CONTEXT_SHIFT_EXPRESSION_OPS},
+	    {"MeasureContextShiftTail", &MEASURE_CONTEXT_SHIFT_TAIL_OPS},
+	    {"MeasureContextModifier", &MEASURE_CONTEXT_MODIFIER_OPS},
+	    {"MeasureContextSet", &MEASURE_CONTEXT_SET_OPS},
+	    {"MeasureContextAllDimension", &MEASURE_CONTEXT_ALL_DIMENSION_OPS},
+	    {"MeasureContextAll", &MEASURE_CONTEXT_ALL_OPS},
+	    {"MeasureContextWhere", &MEASURE_CONTEXT_WHERE_OPS},
 	    {"AtTimeZoneExpression", &AT_TIME_ZONE_EXPRESSION_OPS},
 	    {"AtTimeZoneExpressionTail", &AT_TIME_ZONE_EXPRESSION_TAIL_OPS},
 	    {"PrefixExpression", &PREFIX_EXPRESSION_OPS},
@@ -3712,6 +3743,7 @@ const case_insensitive_map_t<const TransformFrameOps *> &PEGTransformerFactory::
 	    {"FetchClause", &FETCH_CLAUSE_OPS},
 	    {"FetchValue", &FETCH_VALUE_OPS},
 	    {"AliasedExpression", &ALIASED_EXPRESSION_OPS},
+	    {"MeasureExpression", &MEASURE_EXPRESSION_OPS},
 	    {"ColIdExpression", &COL_ID_EXPRESSION_OPS},
 	    {"ExpressionAsCollabel", &EXPRESSION_AS_COLLABEL_OPS},
 	    {"ExpressionOptIdentifier", &EXPRESSION_OPT_IDENTIFIER_OPS},
@@ -16569,7 +16601,8 @@ void PEGTransformerFactory::InitializeCollateExpressionTrampoline(PEGTransformer
 	} else {
 		frame.ReserveChildSlots(2 - 1);
 	}
-	stack.PushFrame(list_pr.GetChild(0), AT_TIME_ZONE_EXPRESSION_OPS, TransformFrameResultTarget(frame.frame_index, 0));
+	stack.PushFrame(list_pr.GetChild(0), MEASURE_CONTEXT_SHIFT_EXPRESSION_OPS,
+	                TransformFrameResultTarget(frame.frame_index, 0));
 }
 
 unique_ptr<TransformResultValue>
@@ -16583,7 +16616,7 @@ PEGTransformerFactory::FinalizeCollateExpressionTrampoline(PEGTransformer &trans
 		auto dynamic_repeat_children = dynamic_repeat_pr.GetChildren();
 		dynamic_child_count = dynamic_repeat_children.size();
 	}
-	auto at_time_zone_expression = frame.TakeResult<unique_ptr<ParsedExpression>>(0);
+	auto measure_context_shift_expression = frame.TakeResult<unique_ptr<ParsedExpression>>(0);
 	optional<vector<unique_ptr<ParsedExpression>>> collate_expression_tail {};
 	if (dynamic_child_count > 0) {
 		vector<unique_ptr<ParsedExpression>> collate_expression_tail_value;
@@ -16592,8 +16625,8 @@ PEGTransformerFactory::FinalizeCollateExpressionTrampoline(PEGTransformer &trans
 		}
 		collate_expression_tail = std::move(collate_expression_tail_value);
 	}
-	auto result =
-	    TransformCollateExpression(transformer, std::move(at_time_zone_expression), std::move(collate_expression_tail));
+	auto result = TransformCollateExpression(transformer, std::move(measure_context_shift_expression),
+	                                         std::move(collate_expression_tail));
 	return make_uniq<TypedTransformResult<unique_ptr<ParsedExpression>>>(std::move(result));
 }
 
@@ -16602,15 +16635,172 @@ void PEGTransformerFactory::InitializeCollateExpressionTailTrampoline(PEGTransfo
                                                                       TransformStackFrame &frame) {
 	auto &list_pr = frame.parse_result.Cast<ListParseResult>();
 	frame.ReserveChildSlots(1);
-	stack.PushFrame(list_pr.GetChild(1), AT_TIME_ZONE_EXPRESSION_OPS, TransformFrameResultTarget(frame.frame_index, 0));
+	stack.PushFrame(list_pr.GetChild(1), MEASURE_CONTEXT_SHIFT_EXPRESSION_OPS,
+	                TransformFrameResultTarget(frame.frame_index, 0));
 }
 
 unique_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeCollateExpressionTailTrampoline(PEGTransformer &transformer, TransformStack &stack,
                                                                TransformStackFrame &frame) {
-	auto at_time_zone_expression = frame.TakeResult<unique_ptr<ParsedExpression>>(0);
-	auto result = TransformCollateExpressionTail(transformer, std::move(at_time_zone_expression));
+	auto measure_context_shift_expression = frame.TakeResult<unique_ptr<ParsedExpression>>(0);
+	auto result = TransformCollateExpressionTail(transformer, std::move(measure_context_shift_expression));
 	return make_uniq<TypedTransformResult<unique_ptr<ParsedExpression>>>(std::move(result));
+}
+
+void PEGTransformerFactory::InitializeMeasureContextShiftExpressionTrampoline(PEGTransformer &transformer,
+                                                                              TransformStack &stack,
+                                                                              TransformStackFrame &frame) {
+	auto &list_pr = frame.parse_result.Cast<ListParseResult>();
+	auto &repeat_opt = list_pr.GetChild(1).Cast<OptionalParseResult>();
+	idx_t dynamic_child_count = 0;
+	if (repeat_opt.HasResult()) {
+		auto &repeat_pr = repeat_opt.GetResult().Cast<RepeatParseResult>();
+		auto repeat_children = repeat_pr.GetChildren();
+		dynamic_child_count = repeat_children.size();
+		frame.ReserveChildSlots(2 + dynamic_child_count - 1);
+		for (idx_t i = repeat_children.size(); i > 0; i--) {
+			auto child_idx = i - 1;
+			stack.PushFrame(repeat_children[child_idx].get(), MEASURE_CONTEXT_SHIFT_TAIL_OPS,
+			                TransformFrameResultTarget(frame.frame_index, 1 + child_idx));
+		}
+	} else {
+		frame.ReserveChildSlots(2 - 1);
+	}
+	stack.PushFrame(list_pr.GetChild(0), AT_TIME_ZONE_EXPRESSION_OPS, TransformFrameResultTarget(frame.frame_index, 0));
+}
+
+unique_ptr<TransformResultValue> PEGTransformerFactory::FinalizeMeasureContextShiftExpressionTrampoline(
+    PEGTransformer &transformer, TransformStack &stack, TransformStackFrame &frame) {
+	auto &list_pr = frame.parse_result.Cast<ListParseResult>();
+	idx_t dynamic_child_count = 0;
+	auto &dynamic_repeat_opt = list_pr.GetChild(1).Cast<OptionalParseResult>();
+	if (dynamic_repeat_opt.HasResult()) {
+		auto &dynamic_repeat_pr = dynamic_repeat_opt.GetResult().Cast<RepeatParseResult>();
+		auto dynamic_repeat_children = dynamic_repeat_pr.GetChildren();
+		dynamic_child_count = dynamic_repeat_children.size();
+	}
+	auto at_time_zone_expression = frame.TakeResult<unique_ptr<ParsedExpression>>(0);
+	optional<vector<vector<MeasureContextModifier>>> measure_context_shift_tail {};
+	if (dynamic_child_count > 0) {
+		vector<vector<MeasureContextModifier>> measure_context_shift_tail_value;
+		for (idx_t i = 1; i < 1 + dynamic_child_count; i++) {
+			measure_context_shift_tail_value.push_back(frame.TakeResult<vector<MeasureContextModifier>>(i));
+		}
+		measure_context_shift_tail = std::move(measure_context_shift_tail_value);
+	}
+	auto result = TransformMeasureContextShiftExpression(transformer, std::move(at_time_zone_expression),
+	                                                     std::move(measure_context_shift_tail));
+	return make_uniq<TypedTransformResult<unique_ptr<ParsedExpression>>>(std::move(result));
+}
+
+void PEGTransformerFactory::InitializeMeasureContextShiftTailTrampoline(PEGTransformer &transformer,
+                                                                        TransformStack &stack,
+                                                                        TransformStackFrame &frame) {
+	auto &list_pr = frame.parse_result.Cast<ListParseResult>();
+	auto list_items = ExtractParseResultsFromList(ExtractResultFromParens(list_pr.GetChild(1)));
+	auto dynamic_child_count = list_items.size();
+	frame.ReserveChildSlots(1 + dynamic_child_count - 1);
+	for (idx_t i = list_items.size(); i > 0; i--) {
+		auto child_idx = i - 1;
+		stack.PushFrame(list_items[child_idx].get(), MEASURE_CONTEXT_MODIFIER_OPS,
+		                TransformFrameResultTarget(frame.frame_index, 0 + child_idx));
+	}
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeMeasureContextShiftTailTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                                 TransformStackFrame &frame) {
+	auto &list_pr = frame.parse_result.Cast<ListParseResult>();
+	auto dynamic_list_items = ExtractParseResultsFromList(ExtractResultFromParens(list_pr.GetChild(1)));
+	auto dynamic_child_count = dynamic_list_items.size();
+	vector<MeasureContextModifier> measure_context_modifier;
+	for (idx_t i = 0; i < 0 + dynamic_child_count; i++) {
+		measure_context_modifier.push_back(frame.TakeResult<MeasureContextModifier>(i));
+	}
+	auto result = TransformMeasureContextShiftTail(transformer, std::move(measure_context_modifier));
+	return make_uniq<TypedTransformResult<vector<MeasureContextModifier>>>(std::move(result));
+}
+
+void PEGTransformerFactory::InitializeMeasureContextModifierTrampoline(PEGTransformer &transformer,
+                                                                       TransformStack &stack,
+                                                                       TransformStackFrame &frame) {
+	auto &list_pr = frame.parse_result.Cast<ListParseResult>();
+	auto &choice_pr = list_pr.Child<ChoiceParseResult>(0);
+	auto &choice_result = choice_pr.GetResult();
+	frame.ReserveChildSlots(1);
+	auto &ops_map = PEGTransformerFactory::GeneratedTrampolineOps();
+	auto ops_entry = ops_map.find(choice_result.name);
+	if (ops_entry == ops_map.end()) {
+		throw InternalException("No trampoline ops registered for rule '%s'", choice_result.name);
+	}
+	stack.PushFrame(choice_result, *ops_entry->second, TransformFrameResultTarget(frame.frame_index, 0));
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeMeasureContextModifierTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                                TransformStackFrame &frame) {
+	auto result = frame.TakeResult<MeasureContextModifier>(0);
+	return make_uniq<TypedTransformResult<MeasureContextModifier>>(std::move(result));
+}
+
+void PEGTransformerFactory::InitializeMeasureContextSetTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                                  TransformStackFrame &frame) {
+	auto &list_pr = frame.parse_result.Cast<ListParseResult>();
+	frame.ReserveChildSlots(2);
+	stack.PushFrame(list_pr.GetChild(3), EXPRESSION_OPS, TransformFrameResultTarget(frame.frame_index, 1));
+	stack.PushFrame(list_pr.GetChild(1), COL_ID_OPS, TransformFrameResultTarget(frame.frame_index, 0));
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeMeasureContextSetTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                           TransformStackFrame &frame) {
+	auto col_id = frame.TakeResult<Identifier>(0);
+	auto expression = frame.TakeResult<unique_ptr<ParsedExpression>>(1);
+	auto result = TransformMeasureContextSet(transformer, col_id, std::move(expression));
+	return make_uniq<TypedTransformResult<MeasureContextModifier>>(std::move(result));
+}
+
+void PEGTransformerFactory::InitializeMeasureContextAllDimensionTrampoline(PEGTransformer &transformer,
+                                                                           TransformStack &stack,
+                                                                           TransformStackFrame &frame) {
+	auto &list_pr = frame.parse_result.Cast<ListParseResult>();
+	frame.ReserveChildSlots(1);
+	stack.PushFrame(list_pr.GetChild(1), COL_ID_OPS, TransformFrameResultTarget(frame.frame_index, 0));
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeMeasureContextAllDimensionTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                                    TransformStackFrame &frame) {
+	auto col_id = frame.TakeResult<Identifier>(0);
+	auto result = TransformMeasureContextAllDimension(transformer, col_id);
+	return make_uniq<TypedTransformResult<MeasureContextModifier>>(std::move(result));
+}
+
+void PEGTransformerFactory::InitializeMeasureContextAllTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                                  TransformStackFrame &frame) {
+	frame.ReserveChildSlots(0);
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeMeasureContextAllTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                           TransformStackFrame &frame) {
+	auto result = TransformMeasureContextAll(transformer);
+	return make_uniq<TypedTransformResult<MeasureContextModifier>>(std::move(result));
+}
+
+void PEGTransformerFactory::InitializeMeasureContextWhereTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                                    TransformStackFrame &frame) {
+	auto &list_pr = frame.parse_result.Cast<ListParseResult>();
+	frame.ReserveChildSlots(1);
+	stack.PushFrame(list_pr.GetChild(1), EXPRESSION_OPS, TransformFrameResultTarget(frame.frame_index, 0));
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeMeasureContextWhereTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                             TransformStackFrame &frame) {
+	auto expression = frame.TakeResult<unique_ptr<ParsedExpression>>(0);
+	auto result = TransformMeasureContextWhere(transformer, std::move(expression));
+	return make_uniq<TypedTransformResult<MeasureContextModifier>>(std::move(result));
 }
 
 void PEGTransformerFactory::InitializeAtTimeZoneExpressionTrampoline(PEGTransformer &transformer, TransformStack &stack,
@@ -22697,6 +22887,23 @@ unique_ptr<TransformResultValue>
 PEGTransformerFactory::FinalizeAliasedExpressionTrampoline(PEGTransformer &transformer, TransformStack &stack,
                                                            TransformStackFrame &frame) {
 	auto result = frame.TakeResult<unique_ptr<ParsedExpression>>(0);
+	return make_uniq<TypedTransformResult<unique_ptr<ParsedExpression>>>(std::move(result));
+}
+
+void PEGTransformerFactory::InitializeMeasureExpressionTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                                  TransformStackFrame &frame) {
+	auto &list_pr = frame.parse_result.Cast<ListParseResult>();
+	frame.ReserveChildSlots(2);
+	stack.PushFrame(list_pr.GetChild(3), EXPRESSION_OPS, TransformFrameResultTarget(frame.frame_index, 1));
+	stack.PushFrame(list_pr.GetChild(1), COL_ID_OPS, TransformFrameResultTarget(frame.frame_index, 0));
+}
+
+unique_ptr<TransformResultValue>
+PEGTransformerFactory::FinalizeMeasureExpressionTrampoline(PEGTransformer &transformer, TransformStack &stack,
+                                                           TransformStackFrame &frame) {
+	auto col_id = frame.TakeResult<Identifier>(0);
+	auto expression = frame.TakeResult<unique_ptr<ParsedExpression>>(1);
+	auto result = TransformMeasureExpression(transformer, col_id, std::move(expression));
 	return make_uniq<TypedTransformResult<unique_ptr<ParsedExpression>>>(std::move(result));
 }
 

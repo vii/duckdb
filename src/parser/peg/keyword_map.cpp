@@ -240,6 +240,7 @@ void PEGKeywordHelper::InitializeKeywordMaps() { // Renamed for clarity
 	unreserved_keyword_map.insert("matched");
 	unreserved_keyword_map.insert("materialized");
 	unreserved_keyword_map.insert("maxvalue");
+	unreserved_keyword_map.insert("measure");
 	unreserved_keyword_map.insert("merge");
 	unreserved_keyword_map.insert("method");
 	unreserved_keyword_map.insert("microsecond");

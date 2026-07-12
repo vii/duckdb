@@ -41,6 +41,7 @@
 #include "duckdb/common/stack_checker.hpp"
 #include "duckdb/parser/expression/case_expression.hpp"
 #include "duckdb/parser/expression/function_expression.hpp"
+#include "duckdb/parser/expression/measure_context_shift_expression.hpp"
 #include "duckdb/parser/expression/parameter_expression.hpp"
 #include "duckdb/parser/expression/window_expression.hpp"
 #include "duckdb/parser/parsed_data/connect_info.hpp"
@@ -3145,6 +3146,39 @@ public:
 	static unique_ptr<TransformResultValue> FinalizeCollateExpressionTailTrampoline(PEGTransformer &transformer,
 	                                                                                TransformStack &stack,
 	                                                                                TransformStackFrame &frame);
+	static void InitializeMeasureContextShiftExpressionTrampoline(PEGTransformer &transformer, TransformStack &stack,
+	                                                              TransformStackFrame &frame);
+	static unique_ptr<TransformResultValue> FinalizeMeasureContextShiftExpressionTrampoline(PEGTransformer &transformer,
+	                                                                                        TransformStack &stack,
+	                                                                                        TransformStackFrame &frame);
+	static void InitializeMeasureContextShiftTailTrampoline(PEGTransformer &transformer, TransformStack &stack,
+	                                                        TransformStackFrame &frame);
+	static unique_ptr<TransformResultValue> FinalizeMeasureContextShiftTailTrampoline(PEGTransformer &transformer,
+	                                                                                  TransformStack &stack,
+	                                                                                  TransformStackFrame &frame);
+	static void InitializeMeasureContextModifierTrampoline(PEGTransformer &transformer, TransformStack &stack,
+	                                                       TransformStackFrame &frame);
+	static unique_ptr<TransformResultValue> FinalizeMeasureContextModifierTrampoline(PEGTransformer &transformer,
+	                                                                                 TransformStack &stack,
+	                                                                                 TransformStackFrame &frame);
+	static void InitializeMeasureContextSetTrampoline(PEGTransformer &transformer, TransformStack &stack,
+	                                                  TransformStackFrame &frame);
+	static unique_ptr<TransformResultValue>
+	FinalizeMeasureContextSetTrampoline(PEGTransformer &transformer, TransformStack &stack, TransformStackFrame &frame);
+	static void InitializeMeasureContextAllDimensionTrampoline(PEGTransformer &transformer, TransformStack &stack,
+	                                                           TransformStackFrame &frame);
+	static unique_ptr<TransformResultValue> FinalizeMeasureContextAllDimensionTrampoline(PEGTransformer &transformer,
+	                                                                                     TransformStack &stack,
+	                                                                                     TransformStackFrame &frame);
+	static void InitializeMeasureContextAllTrampoline(PEGTransformer &transformer, TransformStack &stack,
+	                                                  TransformStackFrame &frame);
+	static unique_ptr<TransformResultValue>
+	FinalizeMeasureContextAllTrampoline(PEGTransformer &transformer, TransformStack &stack, TransformStackFrame &frame);
+	static void InitializeMeasureContextWhereTrampoline(PEGTransformer &transformer, TransformStack &stack,
+	                                                    TransformStackFrame &frame);
+	static unique_ptr<TransformResultValue> FinalizeMeasureContextWhereTrampoline(PEGTransformer &transformer,
+	                                                                              TransformStack &stack,
+	                                                                              TransformStackFrame &frame);
 	static void InitializeAtTimeZoneExpressionTrampoline(PEGTransformer &transformer, TransformStack &stack,
 	                                                     TransformStackFrame &frame);
 	static unique_ptr<TransformResultValue> FinalizeAtTimeZoneExpressionTrampoline(PEGTransformer &transformer,
@@ -4375,6 +4409,10 @@ public:
 	                                                  TransformStackFrame &frame);
 	static unique_ptr<TransformResultValue>
 	FinalizeAliasedExpressionTrampoline(PEGTransformer &transformer, TransformStack &stack, TransformStackFrame &frame);
+	static void InitializeMeasureExpressionTrampoline(PEGTransformer &transformer, TransformStack &stack,
+	                                                  TransformStackFrame &frame);
+	static unique_ptr<TransformResultValue>
+	FinalizeMeasureExpressionTrampoline(PEGTransformer &transformer, TransformStack &stack, TransformStackFrame &frame);
 	static void InitializeColIdExpressionTrampoline(PEGTransformer &transformer, TransformStack &stack,
 	                                                TransformStackFrame &frame);
 	static unique_ptr<TransformResultValue>
@@ -6932,12 +6970,42 @@ public:
 	static unique_ptr<TransformResultValue> TransformCollateExpressionInternal(PEGTransformer &transformer,
 	                                                                           ParseResult &parse_result);
 	static unique_ptr<ParsedExpression>
-	TransformCollateExpression(PEGTransformer &transformer, unique_ptr<ParsedExpression> at_time_zone_expression,
+	TransformCollateExpression(PEGTransformer &transformer,
+	                           unique_ptr<ParsedExpression> measure_context_shift_expression,
 	                           optional<vector<unique_ptr<ParsedExpression>>> collate_expression_tail);
 	static unique_ptr<TransformResultValue> TransformCollateExpressionTailInternal(PEGTransformer &transformer,
 	                                                                               ParseResult &parse_result);
 	static unique_ptr<ParsedExpression>
-	TransformCollateExpressionTail(PEGTransformer &transformer, unique_ptr<ParsedExpression> at_time_zone_expression);
+	TransformCollateExpressionTail(PEGTransformer &transformer,
+	                               unique_ptr<ParsedExpression> measure_context_shift_expression);
+	static unique_ptr<TransformResultValue> TransformMeasureContextShiftExpressionInternal(PEGTransformer &transformer,
+	                                                                                       ParseResult &parse_result);
+	static unique_ptr<ParsedExpression>
+	TransformMeasureContextShiftExpression(PEGTransformer &transformer,
+	                                       unique_ptr<ParsedExpression> at_time_zone_expression,
+	                                       optional<vector<vector<MeasureContextModifier>>> measure_context_shift_tail);
+	static unique_ptr<TransformResultValue> TransformMeasureContextShiftTailInternal(PEGTransformer &transformer,
+	                                                                                 ParseResult &parse_result);
+	static vector<MeasureContextModifier>
+	TransformMeasureContextShiftTail(PEGTransformer &transformer,
+	                                 vector<MeasureContextModifier> measure_context_modifier);
+	static unique_ptr<TransformResultValue> TransformMeasureContextModifierInternal(PEGTransformer &transformer,
+	                                                                                ParseResult &parse_result);
+	static unique_ptr<TransformResultValue> TransformMeasureContextSetInternal(PEGTransformer &transformer,
+	                                                                           ParseResult &parse_result);
+	static MeasureContextModifier TransformMeasureContextSet(PEGTransformer &transformer, const Identifier &col_id,
+	                                                         unique_ptr<ParsedExpression> expression);
+	static unique_ptr<TransformResultValue> TransformMeasureContextAllDimensionInternal(PEGTransformer &transformer,
+	                                                                                    ParseResult &parse_result);
+	static MeasureContextModifier TransformMeasureContextAllDimension(PEGTransformer &transformer,
+	                                                                  const Identifier &col_id);
+	static unique_ptr<TransformResultValue> TransformMeasureContextAllInternal(PEGTransformer &transformer,
+	                                                                           ParseResult &parse_result);
+	static MeasureContextModifier TransformMeasureContextAll(PEGTransformer &transformer);
+	static unique_ptr<TransformResultValue> TransformMeasureContextWhereInternal(PEGTransformer &transformer,
+	                                                                             ParseResult &parse_result);
+	static MeasureContextModifier TransformMeasureContextWhere(PEGTransformer &transformer,
+	                                                           unique_ptr<ParsedExpression> expression);
 	static unique_ptr<TransformResultValue> TransformAtTimeZoneExpressionInternal(PEGTransformer &transformer,
 	                                                                              ParseResult &parse_result);
 	static unique_ptr<ParsedExpression>
@@ -7990,6 +8058,11 @@ public:
 	static LimitPercentResult TransformFetchValue(PEGTransformer &transformer, unique_ptr<ParsedExpression> expression);
 	static unique_ptr<TransformResultValue> TransformAliasedExpressionInternal(PEGTransformer &transformer,
 	                                                                           ParseResult &parse_result);
+	static unique_ptr<TransformResultValue> TransformMeasureExpressionInternal(PEGTransformer &transformer,
+	                                                                           ParseResult &parse_result);
+	static unique_ptr<ParsedExpression> TransformMeasureExpression(PEGTransformer &transformer,
+	                                                               const Identifier &col_id,
+	                                                               unique_ptr<ParsedExpression> expression);
 	static unique_ptr<TransformResultValue> TransformColIdExpressionInternal(PEGTransformer &transformer,
 	                                                                         ParseResult &parse_result);
 	static unique_ptr<ParsedExpression> TransformColIdExpression(PEGTransformer &transformer, const Identifier &col_id,

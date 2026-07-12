@@ -396,6 +396,7 @@ Expression:
     - PostfixOperator
     - CollateExpression
     - CollateExpressionTail
+    - MeasureContextShiftExpression
     - AtTimeZoneExpression
     - AtTimeZoneExpressionTail
     - PrefixExpression
@@ -467,6 +468,7 @@ Expression:
     - AndExpression
     - WhereClause
     - AliasedExpression
+    - MeasureExpression
     - ExpressionAsCollabel
     - ColIdExpression
     - ExpressionOptIdentifier
@@ -618,6 +620,12 @@ ExpressionList:
     - VariableList
     - UsingKey
 
+MeasureContextModifierList:
+  type: "vector<MeasureContextModifier>"
+  by_value: true
+  rules:
+    - MeasureContextShiftTail
+
 FunctionArgumentList:
   type: "vector<FunctionArgument>"
   by_value: true
@@ -634,6 +642,16 @@ FunctionArgument:
     - NamedFunctionArgument
     - PositionalFunctionArgument
     - StructField
+
+MeasureContextModifier:
+  type: "MeasureContextModifier"
+  by_value: true
+  rules:
+    - MeasureContextModifier
+    - MeasureContextSet
+    - MeasureContextAllDimension
+    - MeasureContextAll
+    - MeasureContextWhere
 
 GroupByExpressionInfo:
   type: "GroupByExpressionInfo"
@@ -1742,6 +1760,7 @@ packrat_memoized_rules:
   - ExponentiationExpression
   - PrefixExpression
   - CollateExpression
+  - MeasureContextShiftExpression
   - AtTimeZoneExpression
   - SingleExpression
   - BaseExpression

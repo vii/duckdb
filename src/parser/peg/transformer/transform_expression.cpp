@@ -13,6 +13,7 @@
 #include "duckdb/parser/expression/default_expression.hpp"
 #include "duckdb/parser/result_modifier.hpp"
 #include "duckdb/parser/expression/collate_expression.hpp"
+#include "duckdb/parser/expression/measure_context_shift_expression.hpp"
 #include "duckdb/parser/tableref/subqueryref.hpp"
 #include "duckdb/parser/tableref/emptytableref.hpp"
 #include "duckdb/parser/parsed_expression_iterator.hpp"
@@ -1446,9 +1447,9 @@ BinaryExpressionTail PEGTransformerFactory::TransformExponentiationExpressionTai
 }
 
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCollateExpression(
-    PEGTransformer &transformer, unique_ptr<ParsedExpression> at_time_zone_expression,
+    PEGTransformer &transformer, unique_ptr<ParsedExpression> measure_context_shift_expression,
     optional<vector<unique_ptr<ParsedExpression>>> collate_expression_tail) {
-	auto expr = std::move(at_time_zone_expression);
+	auto expr = std::move(measure_context_shift_expression);
 	if (!collate_expression_tail) {
 		return expr;
 	}
@@ -1472,8 +1473,59 @@ unique_ptr<ParsedExpression> PEGTransformerFactory::TransformCollateExpression(
 
 unique_ptr<ParsedExpression>
 PEGTransformerFactory::TransformCollateExpressionTail(PEGTransformer &transformer,
-                                                      unique_ptr<ParsedExpression> at_time_zone_expression) {
-	return at_time_zone_expression;
+                                                      unique_ptr<ParsedExpression> measure_context_shift_expression) {
+	return measure_context_shift_expression;
+}
+
+unique_ptr<ParsedExpression> PEGTransformerFactory::TransformMeasureContextShiftExpression(
+    PEGTransformer &transformer, unique_ptr<ParsedExpression> at_time_zone_expression,
+    optional<vector<vector<MeasureContextModifier>>> measure_context_shift_tail) {
+	auto expr = std::move(at_time_zone_expression);
+	if (!measure_context_shift_tail) {
+		return expr;
+	}
+	for (auto &modifiers : *measure_context_shift_tail) {
+		expr = make_uniq<MeasureContextShiftExpression>(std::move(expr), std::move(modifiers));
+	}
+	return expr;
+}
+
+vector<MeasureContextModifier>
+PEGTransformerFactory::TransformMeasureContextShiftTail(PEGTransformer &transformer,
+                                                        vector<MeasureContextModifier> measure_context_modifier) {
+	return measure_context_modifier;
+}
+
+MeasureContextModifier PEGTransformerFactory::TransformMeasureContextSet(PEGTransformer &transformer,
+                                                                         const Identifier &col_id,
+                                                                         unique_ptr<ParsedExpression> expression) {
+	MeasureContextModifier result;
+	result.kind = MeasureContextModifierKind::SET;
+	result.dimension = col_id.GetIdentifierName();
+	result.value = std::move(expression);
+	return result;
+}
+
+MeasureContextModifier PEGTransformerFactory::TransformMeasureContextAllDimension(PEGTransformer &transformer,
+                                                                                  const Identifier &col_id) {
+	MeasureContextModifier result;
+	result.kind = MeasureContextModifierKind::ALL_DIMENSION;
+	result.dimension = col_id.GetIdentifierName();
+	return result;
+}
+
+MeasureContextModifier PEGTransformerFactory::TransformMeasureContextAll(PEGTransformer &transformer) {
+	MeasureContextModifier result;
+	result.kind = MeasureContextModifierKind::ALL;
+	return result;
+}
+
+MeasureContextModifier PEGTransformerFactory::TransformMeasureContextWhere(PEGTransformer &transformer,
+                                                                           unique_ptr<ParsedExpression> expression) {
+	MeasureContextModifier result;
+	result.kind = MeasureContextModifierKind::WHERE;
+	result.value = std::move(expression);
+	return result;
 }
 
 unique_ptr<ParsedExpression> PEGTransformerFactory::TransformAtTimeZoneExpression(

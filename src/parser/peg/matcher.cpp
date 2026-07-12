@@ -1434,6 +1434,7 @@ Matcher &MatcherFactory::CreateMatcher(const char *grammar, const char *root_rul
 	AddPackratMemoizedRule("ExponentiationExpression");
 	AddPackratMemoizedRule("PrefixExpression");
 	AddPackratMemoizedRule("CollateExpression");
+	AddPackratMemoizedRule("MeasureContextShiftExpression");
 	AddPackratMemoizedRule("AtTimeZoneExpression");
 	AddPackratMemoizedRule("SingleExpression");
 	AddPackratMemoizedRule("BaseExpression");

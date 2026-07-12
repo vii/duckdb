@@ -187,7 +187,8 @@ FetchClause <- 'FETCH' FirstOrNext FetchValue RowOrRows 'ONLY'
 FirstOrNext <- 'FIRST' / 'NEXT'
 FetchValue <- Expression
 
-AliasedExpression <- ColIdExpression / ExpressionAsCollabel / ExpressionOptIdentifier
+AliasedExpression <- MeasureExpression / ColIdExpression / ExpressionAsCollabel / ExpressionOptIdentifier
+MeasureExpression <- 'MEASURE' ColId ':' Expression
 ColIdExpression <- ColId ':' Expression
 ExpressionAsCollabel <- Expression 'AS' ColLabelOrString
 ExpressionOptIdentifier <- Expression Identifier?
