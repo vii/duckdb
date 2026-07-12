@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/topn_window_elimination.hpp"
 #include "duckdb/optimizer/declared_scan_identity.hpp"
+#include "duckdb/optimizer/logical_column_flow.hpp"
 
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/catalog/catalog_entry/scalar_function_catalog_entry.hpp"
@@ -1020,6 +1021,12 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 				return false;
 			}
 
+			const idx_t retained_child_idx = all_right_replaceable ? 0 : 1;
+			if (!LogicalColumnFlow::CanProveJoinDoesNotFanOutChild(context, join, retained_child_idx)) {
+				// Reconstructing rows by identity after a fanout join would collapse duplicates in the semi-join.
+				return false;
+			}
+
 			TableIndex replace_table_idx = all_right_replaceable ? right_idx : left_idx;
 			for (idx_t i = 0; i < projections.size(); i++) {
 				const auto projection_idx = projections[i];
@@ -1042,11 +1049,7 @@ bool TopNWindowElimination::CanUseLateMaterialization(const LogicalWindow &windo
 				}
 			}
 
-			if (all_right_replaceable) {
-				op = *op.get().children[0];
-			} else {
-				op = *op.get().children[1];
-			}
+			op = *op.get().children[retained_child_idx];
 			break;
 		}
 		default: {

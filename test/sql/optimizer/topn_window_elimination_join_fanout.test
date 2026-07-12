@@ -1,0 +1,122 @@
+# name: test/sql/optimizer/topn_window_elimination_join_fanout.test
+# description: Top-N late materialization must preserve join multiplicity
+# group: [optimizer]
+
+statement ok
+SET profiling_renderer_settings = MAP {'operator_casing': 'upper'};
+
+statement ok
+PRAGMA explain_output = OPTIMIZED_ONLY;
+
+# A partial composite key can match several rows. Reconstructing the selected
+# drivers through a rowid semi-join would collapse their duplicate join rows.
+statement ok
+CREATE TABLE lm_drivers(driver_id INTEGER PRIMARY KEY, name VARCHAR, city VARCHAR, score INTEGER);
+
+statement ok
+INSERT INTO lm_drivers VALUES (1, 'Ada', 'Oslo', 10);
+
+statement ok
+CREATE TABLE lm_driver_vehicles(driver_id INTEGER, vehicle_id INTEGER, UNIQUE(driver_id, vehicle_id));
+
+statement ok
+INSERT INTO lm_driver_vehicles VALUES (1, 101), (1, 102);
+
+query II
+EXPLAIN SELECT name, city
+FROM lm_drivers d JOIN lm_driver_vehicles v ON d.driver_id = v.driver_id
+QUALIFY row_number() OVER (ORDER BY score DESC) <= 2
+----
+logical_opt	<!REGEX>:.*COMPARISON_JOIN.*rowid = rowid.*
+
+query TT
+SELECT name, city
+FROM lm_drivers d JOIN lm_driver_vehicles v ON d.driver_id = v.driver_id
+QUALIFY row_number() OVER (ORDER BY score DESC) <= 2
+ORDER BY ALL
+----
+Ada	Oslo
+Ada	Oslo
+
+# The complete nullable composite UNIQUE tuple is an equality key: NULL does
+# not match NULL under the join's ordinary equality semantics.
+statement ok
+CREATE TABLE lm_rides(fleet_id INTEGER, ride_id INTEGER, name VARCHAR, city VARCHAR, score INTEGER);
+
+statement ok
+INSERT INTO lm_rides VALUES
+	(1, 1, 'Ada', 'Oslo', 20),
+	(1, 2, 'Grace', 'London', 10),
+	(2, 1, 'Linus', 'Helsinki', 30);
+
+statement ok
+CREATE TABLE lm_ride_audits(fleet_id INTEGER, ride_id INTEGER, audit VARCHAR, UNIQUE(fleet_id, ride_id));
+
+statement ok
+INSERT INTO lm_ride_audits VALUES
+	(1, 1, 'gold'), (1, 2, 'silver'), (2, 1, 'bronze'),
+	(NULL, NULL, 'ignored-1'), (NULL, NULL, 'ignored-2');
+
+query II
+EXPLAIN SELECT name, city
+FROM lm_rides r JOIN lm_ride_audits a USING (fleet_id, ride_id)
+QUALIFY row_number() OVER (ORDER BY score DESC) <= 2
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*rowid = rowid.*AGGREGATE.*
+
+query TT
+SELECT name, city
+FROM lm_rides r JOIN lm_ride_audits a USING (fleet_id, ride_id)
+QUALIFY row_number() OVER (ORDER BY score DESC) <= 2
+ORDER BY name
+----
+Ada	Oslo
+Linus	Helsinki
+
+# SEMI and ANTI joins cannot fan out their retained left child, even when the
+# right side has duplicate matches.
+statement ok
+CREATE TABLE lm_candidates(id INTEGER PRIMARY KEY, name VARCHAR, city VARCHAR, score INTEGER);
+
+statement ok
+INSERT INTO lm_candidates VALUES
+	(1, 'Ada', 'Oslo', 30), (2, 'Grace', 'London', 20),
+	(3, 'Linus', 'Helsinki', 10), (4, 'Margaret', 'Paris', 5);
+
+statement ok
+CREATE TABLE lm_tags(candidate_id INTEGER, tag VARCHAR);
+
+statement ok
+INSERT INTO lm_tags VALUES (1, 'x'), (1, 'y'), (2, 'z');
+
+query II
+EXPLAIN SELECT name, city
+FROM lm_candidates c SEMI JOIN lm_tags t ON c.id = t.candidate_id
+QUALIFY row_number() OVER (ORDER BY score DESC) <= 2
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*rowid = rowid.*AGGREGATE.*COMPARISON_JOIN.*Join Type: SEMI.*id = candidate_id.*
+
+query TT
+SELECT name, city
+FROM lm_candidates c SEMI JOIN lm_tags t ON c.id = t.candidate_id
+QUALIFY row_number() OVER (ORDER BY score DESC) <= 2
+ORDER BY name
+----
+Ada	Oslo
+Grace	London
+
+query II
+EXPLAIN SELECT name, city
+FROM lm_candidates c ANTI JOIN lm_tags t ON c.id = t.candidate_id
+QUALIFY row_number() OVER (ORDER BY score DESC) <= 2
+----
+logical_opt	<REGEX>:.*COMPARISON_JOIN.*rowid = rowid.*AGGREGATE.*COMPARISON_JOIN.*Join Type: ANTI.*id = candidate_id.*
+
+query TT
+SELECT name, city
+FROM lm_candidates c ANTI JOIN lm_tags t ON c.id = t.candidate_id
+QUALIFY row_number() OVER (ORDER BY score DESC) <= 2
+ORDER BY name
+----
+Linus	Helsinki
+Margaret	Paris
