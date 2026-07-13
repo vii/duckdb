@@ -1,0 +1,7 @@
+# name: benchmark/micro/aggregate/measure_state_fanout_canonical.benchmark
+# description: Canonical measure lowering baseline for taxi vehicle fanout
+# group: [aggregate]
+
+template benchmark/micro/aggregate/measure_state_fanout.benchmark.in
+DISPLAY_NAME=Canonical Measure Plan - Taxi Vehicle Fanout
+OPTIMIZER_SETTING=SET disabled_optimizers TO 'measure_state_pushdown';

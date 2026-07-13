@@ -1,0 +1,40 @@
+name ${DISPLAY_NAME}
+group aggregate
+
+load
+CREATE TABLE taxi_rides AS
+SELECT
+  (i % 100000)::INTEGER AS driver_id,
+  (1000 + (i // 100000) + (i % 10) * 10)::INTEGER AS fare_cents
+FROM range(10000000) rides(i);
+CREATE TABLE driver_vehicles AS
+SELECT
+  driver_id::INTEGER AS driver_id,
+  (driver_id % 10)::INTEGER AS fleet_region_id,
+  vehicle_id::INTEGER AS vehicle_id
+FROM range(100000) drivers(driver_id), range(5) vehicles(vehicle_id);
+ANALYZE taxi_rides;
+ANALYZE driver_vehicles;
+${OPTIMIZER_SETTING}
+
+run
+SELECT fleet_region_id, MEASURE_AGG(fare_revenue)
+FROM (
+  SELECT driver_id, MEASURE fare_revenue:SUM(fare_cents)
+  FROM taxi_rides
+) measured_rides
+LEFT JOIN driver_vehicles USING (driver_id)
+GROUP BY fleet_region_id
+ORDER BY fleet_region_id
+
+result II
+0	1049500000
+1	1059500000
+2	1069500000
+3	1079500000
+4	1089500000
+5	1099500000
+6	1109500000
+7	1119500000
+8	1129500000
+9	1139500000

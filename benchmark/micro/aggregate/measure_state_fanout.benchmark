@@ -1,0 +1,7 @@
+# name: benchmark/micro/aggregate/measure_state_fanout.benchmark
+# description: Producer-side fare states reduce five-vehicle fanout per taxi driver
+# group: [aggregate]
+
+template benchmark/micro/aggregate/measure_state_fanout.benchmark.in
+DISPLAY_NAME=Measure State Pushdown - Taxi Vehicle Fanout
+OPTIMIZER_SETTING=SET disabled_optimizers TO '';
