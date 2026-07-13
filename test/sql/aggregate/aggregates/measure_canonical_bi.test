@@ -1,0 +1,194 @@
+# name: test/sql/aggregate/aggregates/measure_canonical_bi.test
+# description: Canonical measures prevent common BI overcounting across fanout joins
+# group: [aggregate]
+
+# Taxi fleet: insurance is stored once per vehicle, but joining to rides repeats
+# it once per ride. The measure keeps the vehicle identity until the monthly
+# report grain, so equal ride counts do not multiply fleet costs.
+statement ok
+CREATE TABLE mbi_vehicles(vehicle_id INTEGER, depot VARCHAR, annual_insurance INTEGER);
+
+statement ok
+INSERT INTO mbi_vehicles VALUES (1, 'north', 1200), (2, 'north', 900), (3, 'south', 600);
+
+statement ok
+CREATE TABLE mbi_rides(ride_id INTEGER, vehicle_id INTEGER, service_month DATE);
+
+statement ok
+INSERT INTO mbi_rides VALUES
+  (1, 1, '2024-01-01'), (2, 1, '2024-01-01'), (3, 2, '2024-01-01'),
+  (4, 1, '2024-02-01'), (5, 3, '2024-02-01'), (6, 3, '2024-02-01');
+
+query II
+SELECT service_month, SUM(annual_insurance)
+FROM mbi_vehicles JOIN mbi_rides USING (vehicle_id)
+GROUP BY service_month ORDER BY service_month;
+----
+2024-01-01	3300
+2024-02-01	2400
+
+query III
+SELECT service_month, measure_agg(fleet_insurance), measure_agg(active_vehicles)
+FROM (
+  SELECT vehicle_id,
+         MEASURE fleet_insurance:SUM(annual_insurance),
+         MEASURE active_vehicles:COUNT(vehicle_id)
+  FROM mbi_vehicles
+) vehicles
+LEFT JOIN mbi_rides USING (vehicle_id)
+GROUP BY service_month ORDER BY service_month;
+----
+2024-01-01	2100	2
+2024-02-01	1800	2
+
+# Orders: booked revenue and order count are header-grain facts. A line join
+# repeats both for multi-line orders.
+statement ok
+CREATE TABLE mbi_orders(order_id INTEGER, order_month DATE, booked_revenue INTEGER);
+
+statement ok
+INSERT INTO mbi_orders VALUES
+  (10, '2024-03-01', 100), (11, '2024-03-01', 80), (12, '2024-04-01', 50);
+
+statement ok
+CREATE TABLE mbi_order_lines(line_id INTEGER, order_id INTEGER, sku VARCHAR);
+
+statement ok
+INSERT INTO mbi_order_lines VALUES
+  (1, 10, 'A'), (2, 10, 'B'), (3, 11, 'C'),
+  (4, 12, 'A'), (5, 12, 'B'), (6, 12, 'C');
+
+query II
+SELECT order_month, SUM(booked_revenue)
+FROM mbi_orders LEFT JOIN mbi_order_lines USING (order_id)
+GROUP BY order_month ORDER BY order_month;
+----
+2024-03-01	280
+2024-04-01	150
+
+query III
+SELECT order_month, measure_agg(bookings), measure_agg(order_count)
+FROM (
+  SELECT order_id, order_month,
+         MEASURE bookings:SUM(booked_revenue),
+         MEASURE order_count:COUNT(order_id)
+  FROM mbi_orders
+) orders
+LEFT JOIN mbi_order_lines USING (order_id)
+GROUP BY order_month ORDER BY order_month;
+----
+2024-03-01	180	2
+2024-04-01	50	1
+
+# Marketing attribution: a campaign budget repeats for every touch. Campaigns
+# with the same budget remain distinct because identity, not value, is deduped.
+statement ok
+CREATE TABLE mbi_campaigns(campaign_id INTEGER, channel VARCHAR, monthly_budget INTEGER);
+
+statement ok
+INSERT INTO mbi_campaigns VALUES (1, 'search', 750), (2, 'search', 750), (3, 'social', 700);
+
+statement ok
+CREATE TABLE mbi_touches(touch_id INTEGER, campaign_id INTEGER);
+
+statement ok
+INSERT INTO mbi_touches VALUES (1, 1), (2, 1), (3, 1), (4, 2), (5, 3), (6, 3), (7, 3);
+
+query TI
+SELECT channel, SUM(monthly_budget)
+FROM mbi_campaigns LEFT JOIN mbi_touches USING (campaign_id)
+GROUP BY channel ORDER BY channel;
+----
+search	3000
+social	2100
+
+query TI
+SELECT channel, measure_agg(channel_budget)
+FROM (
+  SELECT campaign_id, channel, MEASURE channel_budget:SUM(monthly_budget)
+  FROM mbi_campaigns
+) campaigns
+LEFT JOIN mbi_touches USING (campaign_id)
+GROUP BY channel ORDER BY channel;
+----
+search	1500
+social	700
+
+# SaaS usage: monthly recurring revenue is subscription-grain, while product
+# events are many-to-one. The report must not turn activity into extra MRR.
+statement ok
+CREATE TABLE mbi_subscriptions(subscription_id INTEGER, segment VARCHAR, mrr INTEGER);
+
+statement ok
+INSERT INTO mbi_subscriptions VALUES (1, 'enterprise', 1000), (2, 'enterprise', 500), (3, 'self-serve', 50);
+
+statement ok
+CREATE TABLE mbi_events(event_id INTEGER, subscription_id INTEGER);
+
+statement ok
+INSERT INTO mbi_events VALUES (1, 1), (2, 1), (3, 1), (4, 2), (5, 3), (6, 3);
+
+query TI
+SELECT segment, SUM(mrr)
+FROM mbi_subscriptions LEFT JOIN mbi_events USING (subscription_id)
+GROUP BY segment ORDER BY segment;
+----
+enterprise	3500
+self-serve	100
+
+query TI
+SELECT segment, measure_agg(segment_mrr)
+FROM (
+  SELECT subscription_id, segment, MEASURE segment_mrr:SUM(mrr)
+  FROM mbi_subscriptions
+) subscriptions
+LEFT JOIN mbi_events USING (subscription_id)
+GROUP BY segment ORDER BY segment;
+----
+enterprise	1500
+self-serve	50
+
+# Inventory: snapshot stock repeats for every sale of the SKU. Current and
+# prior-day stock share one canonical D bank; only report groups, producer
+# identity and the definition input survive into that bank.
+statement ok
+CREATE TABLE mbi_inventory(snapshot_date DATE, sku VARCHAR, on_hand INTEGER);
+
+statement ok
+INSERT INTO mbi_inventory VALUES
+  ('2024-01-01', 'A', 10), ('2024-01-01', 'B', 20),
+  ('2024-01-02', 'A', 8),  ('2024-01-02', 'B', 17),
+  ('2024-01-03', 'A', 6),  ('2024-01-03', 'B', 15);
+
+statement ok
+CREATE TABLE mbi_sales(sale_id INTEGER, snapshot_date DATE, sku VARCHAR);
+
+statement ok
+INSERT INTO mbi_sales VALUES
+  (1, '2024-01-01', 'A'), (2, '2024-01-01', 'A'), (3, '2024-01-01', 'B'),
+  (4, '2024-01-02', 'A'), (5, '2024-01-02', 'B'), (6, '2024-01-02', 'B'),
+  (7, '2024-01-03', 'A'), (8, '2024-01-03', 'A'), (9, '2024-01-03', 'B');
+
+query II
+SELECT snapshot_date, SUM(on_hand)
+FROM mbi_inventory LEFT JOIN mbi_sales USING (snapshot_date, sku)
+GROUP BY snapshot_date ORDER BY snapshot_date;
+----
+2024-01-01	40
+2024-01-02	42
+2024-01-03	27
+
+query III
+SELECT snapshot_date,
+       measure_agg(stock_on_hand),
+       measure_agg(stock_on_hand AT (SET snapshot_date = snapshot_date - 1))
+FROM (
+  SELECT snapshot_date, sku, MEASURE stock_on_hand:SUM(on_hand)
+  FROM mbi_inventory
+) inventory
+LEFT JOIN mbi_sales USING (snapshot_date, sku)
+GROUP BY snapshot_date ORDER BY snapshot_date;
+----
+2024-01-01	30	NULL
+2024-01-02	25	30
+2024-01-03	21	25
