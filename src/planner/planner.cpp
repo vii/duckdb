@@ -10,6 +10,7 @@
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/optimizer/measure_aggregate_lowering.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_parameter_expression.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
@@ -129,6 +130,7 @@ void Planner::CreatePlan(SQLStatement &statement) {
 
 		RewriteTriggersToDependent(*this->binder, *this->plan);
 		this->plan = FlattenDependentJoins::DecorrelateIndependent(*this->binder, std::move(this->plan));
+		MeasureAggregateLowering::Rewrite(context, *this->binder, this->plan);
 	}
 	this->properties = binder->GetStatementProperties();
 	this->properties.parameter_count = parameter_count;

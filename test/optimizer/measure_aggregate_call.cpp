@@ -4,10 +4,10 @@
 #include "duckdb/common/extra_type_info.hpp"
 #include "duckdb/function/aggregate/measure_functions.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_measure_context_shift_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
-#include "duckdb/planner/planner.hpp"
 
 namespace duckdb {
 
@@ -51,9 +51,9 @@ TEST_CASE("Measure invocation context remains in the expression tree", "[optimiz
 	REQUIRE(parser.statements.size() == 1);
 
 	con.context->transaction.BeginTransaction();
-	Planner planner(*con.context);
-	planner.CreatePlan(std::move(parser.statements[0]));
-	auto plan = std::move(planner.plan);
+	auto binder = Binder::CreateBinder(*con.context);
+	auto bound = binder->Bind(*parser.statements[0]);
+	auto plan = std::move(bound.plan);
 	REQUIRE(plan);
 	auto call = FindMeasureAggregateCall(*plan);
 	REQUIRE(call);
@@ -82,8 +82,7 @@ TEST_CASE("Measure invocation context remains in the expression tree", "[optimiz
 	REQUIRE(!copied_plan_call->BindInfo());
 	REQUIRE(copied_plan_call->GetFilter());
 	REQUIRE(copied_plan_call->GetChildren().size() == 1);
-	REQUIRE(copied_plan_call->GetChildren()[0]->GetExpressionClass() ==
-	        ExpressionClass::BOUND_MEASURE_CONTEXT_SHIFT);
+	REQUIRE(copied_plan_call->GetChildren()[0]->GetExpressionClass() == ExpressionClass::BOUND_MEASURE_CONTEXT_SHIFT);
 	con.context->transaction.Commit();
 }
 
@@ -138,7 +137,7 @@ TEST_CASE("Only measure invocations consume nominal measure values", "[optimizer
 		FROM (SELECT i, MEASURE total:sum(i) FROM range(3) t(i))
 	)");
 	REQUIRE(unlowered->HasError());
-	REQUIRE(StringUtil::Contains(unlowered->GetError(), "must be lowered before physical planning"));
+	REQUIRE(StringUtil::Contains(unlowered->GetError(), "does not declare a complete row identity"));
 	REQUIRE(!StringUtil::Contains(unlowered->GetError(), "INTERNAL"));
 }
 

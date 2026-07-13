@@ -9,11 +9,11 @@
 #include "duckdb/optimizer/measure_aggregate_call.hpp"
 #include "duckdb/optimizer/measure_invocation_preparer.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_join.hpp"
-#include "duckdb/planner/planner.hpp"
 
 #include <type_traits>
 
@@ -87,9 +87,9 @@ unique_ptr<LogicalOperator> PlanMeasurePreparationQuery(Connection &con, const s
 	Parser parser;
 	parser.ParseQuery(sql);
 	REQUIRE(parser.statements.size() == 1);
-	Planner planner(*con.context);
-	planner.CreatePlan(std::move(parser.statements[0]));
-	return std::move(planner.plan);
+	auto binder = Binder::CreateBinder(*con.context);
+	auto bound = binder->Bind(*parser.statements[0]);
+	return std::move(bound.plan);
 }
 
 unique_ptr<LogicalOperator> *FindMeasurePreparationAggregateOwner(unique_ptr<LogicalOperator> &op) {

@@ -13,32 +13,13 @@ namespace duckdb {
 
 namespace {
 
-unique_ptr<LogicalOperator> PlanMeasureLoweringQuery(Connection &con, const string &sql, shared_ptr<Binder> &binder) {
+unique_ptr<LogicalOperator> PlanMeasureLoweringQuery(Connection &con, const string &sql) {
 	Parser parser;
 	parser.ParseQuery(sql);
 	REQUIRE(parser.statements.size() == 1);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
-	binder = planner.binder;
 	return std::move(planner.plan);
-}
-
-LogicalAggregate *FindMeasureAggregateBeforeLowering(LogicalOperator &op) {
-	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-		auto &aggregate = op.Cast<LogicalAggregate>();
-		for (auto &expression : aggregate.expressions) {
-			if (MeasureAggregateCall::TryGet(*expression)) {
-				return &aggregate;
-			}
-		}
-	}
-	for (auto &child : op.children) {
-		auto result = FindMeasureAggregateBeforeLowering(*child);
-		if (result) {
-			return result;
-		}
-	}
-	return nullptr;
 }
 
 LogicalProjection *FindCanonicalMeasureOutput(LogicalOperator &op) {
@@ -91,6 +72,15 @@ string PrepareMeasureLoweringParquet(Connection &con) {
 	return path;
 }
 
+string PrepareMeasureExecutionParquet(Connection &con) {
+	auto path = TestCreatePath("measure_aggregate_execution.parquet");
+	TestDeleteFile(path);
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT * FROM (VALUES (2023, 10), (2023, 10), (2024, 5)) "
+	                          "facts(yr, revenue)) TO '" +
+	                          path + "' (FORMAT PARQUET)"));
+	return path;
+}
+
 } // namespace
 
 TEST_CASE("Canonical measure lowering emits one composite-grain D/A pair", "[optimizer][measure][lowering]") {
@@ -99,23 +89,16 @@ TEST_CASE("Canonical measure lowering emits one composite-grain D/A pair", "[opt
 	auto path = PrepareMeasureLoweringParquet(con);
 
 	con.context->transaction.BeginTransaction();
-	shared_ptr<Binder> binder;
-	auto plan = PlanMeasureLoweringQuery(con,
-	                                     "SELECT yr, measure_agg(total), "
-	                                     "       measure_agg(total) FILTER (WHERE keep), "
-	                                     "       measure_agg(scaled) "
-	                                     "FROM (SELECT yr, MEASURE total:sum(revenue), "
-	                                     "             MEASURE scaled:sum(revenue) * 2 "
-	                                     "      FROM read_parquet('" +
-	                                         path +
-	                                         "')) s "
-	                                         "CROSS JOIN (VALUES (true), (true)) d(keep) "
-	                                         "GROUP BY yr",
-	                                     binder);
-	auto original = FindMeasureAggregateBeforeLowering(*plan);
-	REQUIRE(original);
-
-	MeasureAggregateLowering::Rewrite(*con.context, *binder, plan);
+	auto plan = PlanMeasureLoweringQuery(con, "SELECT yr, measure_agg(total), "
+	                                          "       measure_agg(total) FILTER (WHERE keep), "
+	                                          "       measure_agg(scaled) "
+	                                          "FROM (SELECT yr, MEASURE total:sum(revenue), "
+	                                          "             MEASURE scaled:sum(revenue) * 2 "
+	                                          "      FROM read_parquet('" +
+	                                              path +
+	                                              "')) s "
+	                                              "CROSS JOIN (VALUES (true), (true)) d(keep) "
+	                                              "GROUP BY yr");
 	Planner::VerifyPlan(*con.context, plan);
 	REQUIRE(!ContainsPlannerOnlyMeasure(*plan));
 
@@ -148,17 +131,13 @@ TEST_CASE("Canonical measure lowering accepts common floating reducers", "[optim
 	auto path = PrepareMeasureLoweringParquet(con);
 
 	con.context->transaction.BeginTransaction();
-	shared_ptr<Binder> binder;
-	auto plan = PlanMeasureLoweringQuery(con,
-	                                     "SELECT measure_agg(double_sum), measure_agg(mean_revenue), "
-	                                     "       measure_agg(stable_sum) "
-	                                     "FROM (SELECT MEASURE double_sum:sum(revenue::DOUBLE), "
-	                                     "             MEASURE mean_revenue:avg(revenue), "
-	                                     "             MEASURE stable_sum:fsum(revenue::DOUBLE) "
-	                                     "      FROM read_parquet('" +
-	                                         path + "')) s",
-	                                     binder);
-	MeasureAggregateLowering::Rewrite(*con.context, *binder, plan);
+	auto plan = PlanMeasureLoweringQuery(con, "SELECT measure_agg(double_sum), measure_agg(mean_revenue), "
+	                                          "       measure_agg(stable_sum) "
+	                                          "FROM (SELECT MEASURE double_sum:sum(revenue::DOUBLE), "
+	                                          "             MEASURE mean_revenue:avg(revenue), "
+	                                          "             MEASURE stable_sum:fsum(revenue::DOUBLE) "
+	                                          "      FROM read_parquet('" +
+	                                              path + "')) s");
 	Planner::VerifyPlan(*con.context, plan);
 	REQUIRE(!ContainsPlannerOnlyMeasure(*plan));
 	auto output = FindCanonicalMeasureOutput(*plan);
@@ -174,16 +153,43 @@ TEST_CASE("Canonical D/A lowering fails before commit for shifted contexts", "[o
 	auto path = PrepareMeasureLoweringParquet(con);
 
 	con.context->transaction.BeginTransaction();
-	shared_ptr<Binder> binder;
-	auto plan = PlanMeasureLoweringQuery(con,
-	                                     "SELECT yr, measure_agg(total AT (SET yr = yr - 1)) "
-	                                     "FROM (SELECT yr, MEASURE total:sum(revenue) "
-	                                     "      FROM read_parquet('" +
-	                                         path + "')) s GROUP BY yr",
-	                                     binder);
-	REQUIRE_THROWS_WITH(MeasureAggregateLowering::Rewrite(*con.context, *binder, plan),
+	REQUIRE_THROWS_WITH(PlanMeasureLoweringQuery(con, "SELECT yr, measure_agg(total AT (SET yr = yr - 1)) "
+	                                                  "FROM (SELECT yr, MEASURE total:sum(revenue) "
+	                                                  "      FROM read_parquet('" +
+	                                                      path + "')) s GROUP BY yr"),
 	                    Catch::Matchers::Contains("context modifiers require context-membership lowering"));
 	con.context->transaction.Commit();
+	TestDeleteFile(path);
+}
+
+TEST_CASE("Mandatory measure lowering removes fanout with the optimizer disabled", "[optimizer][measure][lowering]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto path = PrepareMeasureExecutionParquet(con);
+	auto query = "SELECT g.yr, measure_agg(s.total) AS total, "
+	             "       measure_agg(s.total) FILTER (WHERE b.keep) AS eligible, "
+	             "       measure_agg(s.scaled) AS scaled "
+	             "FROM (VALUES (2023), (2024), (2025)) g(yr) "
+	             "LEFT JOIN (SELECT yr, MEASURE total:sum(revenue), "
+	             "                  MEASURE scaled:sum(revenue) * 2 "
+	             "           FROM read_parquet('" +
+	             path +
+	             "')) s ON g.yr = s.yr "
+	             "LEFT JOIN (VALUES (2023, true), (2023, false), (2023, true), "
+	             "                  (2024, false), (2024, false), (2025, true)) b(yr, keep) "
+	             "       ON g.yr = b.yr "
+	             "GROUP BY g.yr ORDER BY g.yr";
+	auto CheckResult = [&]() {
+		auto result = con.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {2023, 2024, 2025}));
+		REQUIRE(CHECK_COLUMN(result, 1, {20, 5, Value()}));
+		REQUIRE(CHECK_COLUMN(result, 2, {20, Value(), Value()}));
+		REQUIRE(CHECK_COLUMN(result, 3, {40, 10, Value()}));
+	};
+	CheckResult();
+	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_optimizer"));
+	CheckResult();
 	TestDeleteFile(path);
 }
 
