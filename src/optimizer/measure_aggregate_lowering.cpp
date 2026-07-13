@@ -11,6 +11,7 @@
 #include "duckdb/catalog/catalog.hpp"
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/optimizer/logical_column_flow.hpp"
@@ -151,13 +152,6 @@ struct NominalMeasureStripPlan {
 	}
 };
 
-struct BuiltMeasureAggregate {
-	unique_ptr<LogicalAggregate> dedup;
-	unique_ptr<LogicalAggregate> final;
-	unique_ptr<LogicalProjection> output;
-	LogicalColumnFlow::BindingMap replacements;
-};
-
 unique_ptr<Expression> ExtractAggregateAtoms(unique_ptr<Expression> expression, const Expression &membership,
                                              TableIndex aggregate_index, vector<unique_ptr<Expression>> &aggregates) {
 	if (expression->GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
@@ -189,7 +183,207 @@ bool ContainsAggregateAtom(const Expression &expression) {
 	return result;
 }
 
-BuiltMeasureAggregate BuildSingleBank(ClientContext &context, Binder &binder, PreparedMeasureAggregate &prepared) {
+class DeduplicationLayout {
+public:
+	DeduplicationLayout(idx_t invocation_group_count_p, idx_t dedup_group_count_p,
+	                    vector<ColumnBinding> sources_p, idx_t presence_aggregate_p,
+	                    vector<idx_t> membership_aggregates_p, vector<LogicalType> types_p,
+	                    vector<Identifier> names_p)
+	    : invocation_group_count(invocation_group_count_p), dedup_group_count(dedup_group_count_p),
+	      sources(std::move(sources_p)), presence_aggregate(presence_aggregate_p),
+	      membership_aggregates(std::move(membership_aggregates_p)), types(std::move(types_p)),
+	      names(std::move(names_p)) {
+	}
+
+	ColumnBinding DirectGroup(TableIndex group_index, idx_t group) const {
+		D_ASSERT(group < invocation_group_count);
+		return ColumnBinding(group_index, ProjectionIndex(group));
+	}
+
+	LogicalColumnFlow::BindingMap DirectSourceRemap(TableIndex aggregate_index) const {
+		LogicalColumnFlow::BindingMap result;
+		for (idx_t i = 0; i < sources.size(); i++) {
+			result[sources[i].table_index][sources[i].column_index] =
+			    ColumnBinding(aggregate_index, ProjectionIndex(i));
+		}
+		return result;
+	}
+
+	ColumnBinding DirectPresence(TableIndex aggregate_index) const {
+		return ColumnBinding(aggregate_index, ProjectionIndex(presence_aggregate));
+	}
+
+	ColumnBinding DirectMembership(TableIndex aggregate_index, idx_t call) const {
+		D_ASSERT(call < membership_aggregates.size());
+		return ColumnBinding(aggregate_index, ProjectionIndex(membership_aggregates[call]));
+	}
+
+	idx_t InvocationGroupCount() const {
+		return invocation_group_count;
+	}
+
+	idx_t DedupGroupCount() const {
+		return dedup_group_count;
+	}
+
+	const vector<LogicalType> &Types() const {
+		return types;
+	}
+
+	const vector<Identifier> &Names() const {
+		return names;
+	}
+
+private:
+	//! Number of user-visible reporting groups G at the front of D.
+	idx_t invocation_group_count;
+	//! Number of all D grouping columns: G, the full producer identity Q, and technical P.
+	idx_t dedup_group_count;
+	//! Original definition inputs, in the same order as D's FIRST aggregates.
+	vector<ColumnBinding> sources;
+	//! Aggregate-local offsets. CTE readers must add DedupGroupCount().
+	idx_t presence_aggregate;
+	vector<idx_t> membership_aggregates;
+	vector<LogicalType> types;
+	vector<Identifier> names;
+};
+
+class DeduplicationPlan {
+public:
+	DeduplicationPlan(unique_ptr<LogicalAggregate> op_p, TableIndex group_index_p, TableIndex aggregate_index_p,
+	                  DeduplicationLayout layout_p)
+	    : op(std::move(op_p)), group_index(group_index_p), aggregate_index(aggregate_index_p),
+	      layout(std::move(layout_p)) {
+	}
+
+	DeduplicationPlan(DeduplicationPlan &&) noexcept = default;
+	DeduplicationPlan &operator=(DeduplicationPlan &&) = delete;
+
+	const DeduplicationLayout &Layout() const {
+		return layout;
+	}
+
+	TableIndex GroupIndex() const {
+		return group_index;
+	}
+
+	TableIndex AggregateIndex() const {
+		return aggregate_index;
+	}
+
+	unique_ptr<LogicalAggregate> TakeOperator() {
+		D_ASSERT(op);
+		return std::move(op);
+	}
+
+private:
+	unique_ptr<LogicalAggregate> op;
+	TableIndex group_index;
+	TableIndex aggregate_index;
+	DeduplicationLayout layout;
+};
+
+class StagedMeasureAggregate {
+public:
+	StagedMeasureAggregate(DeduplicationPlan dedup_p, unique_ptr<LogicalAggregate> aggregate_p,
+	                       unique_ptr<LogicalProjection> output_p, LogicalColumnFlow::BindingMap replacements_p)
+	    : dedup(std::move(dedup_p)), aggregate(std::move(aggregate_p)), output(std::move(output_p)),
+	      replacements(std::move(replacements_p)) {
+	}
+
+	StagedMeasureAggregate(StagedMeasureAggregate &&) noexcept = default;
+	StagedMeasureAggregate &operator=(StagedMeasureAggregate &&) = delete;
+
+	const LogicalColumnFlow::BindingMap &Replacements() const {
+		return replacements;
+	}
+
+	unique_ptr<LogicalOperator> Finish(unique_ptr<LogicalOperator> input) {
+		D_ASSERT(input && aggregate && output);
+		auto dedup_op = dedup.TakeOperator();
+		dedup_op->children.push_back(std::move(input));
+		aggregate->children.push_back(std::move(dedup_op));
+		output->children.push_back(std::move(aggregate));
+		return std::move(output);
+	}
+
+private:
+	//! These nodes remain separately owned until preparation commits. Finish is
+	//! deliberately a no-fail sequence of moves and child attachment.
+	DeduplicationPlan dedup;
+	unique_ptr<LogicalAggregate> aggregate;
+	unique_ptr<LogicalProjection> output;
+	LogicalColumnFlow::BindingMap replacements;
+};
+
+DeduplicationPlan BuildDeduplicationPlan(ClientContext &context, Binder &binder,
+	                                     PreparedMeasureAggregate &prepared) {
+	auto &input = MeasureAggregateLoweringState::MutableInput(prepared);
+	auto &bank = prepared.Banks()[0];
+	vector<ColumnBinding> sources;
+	for (auto &call : prepared.Calls()) {
+		vector<ColumnBinding> call_sources;
+		LogicalColumnFlow::CollectExpressionBindings(call.Definition(), call_sources);
+		LogicalColumnFlow::AppendUniqueBindings(sources, call_sources);
+	}
+
+	auto group_index = binder.GenerateTableIndex();
+	auto aggregate_index = binder.GenerateTableIndex();
+	vector<unique_ptr<Expression>> dedup_aggregates;
+	for (idx_t i = 0; i < sources.size(); i++) {
+		auto type = RequireBindingType(input, sources[i]);
+		dedup_aggregates.push_back(BindFirst(
+		    context, type, sources[i], make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, bank.Presence())));
+	}
+
+	auto presence_aggregate = dedup_aggregates.size();
+	dedup_aggregates.push_back(
+	    BindBoolOr(context, make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, bank.Presence())));
+	vector<idx_t> membership_aggregates;
+	membership_aggregates.reserve(prepared.Calls().size());
+	for (auto &call : prepared.Calls()) {
+		if (!call.Filter()) {
+			membership_aggregates.push_back(presence_aggregate);
+			continue;
+		}
+		auto membership = make_uniq<BoundConjunctionExpression>(
+		    ExpressionType::CONJUNCTION_AND,
+		    make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, bank.Presence()), call.Filter()->Copy());
+		membership_aggregates.push_back(dedup_aggregates.size());
+		dedup_aggregates.push_back(BindBoolOr(context, std::move(membership)));
+	}
+
+	auto op = make_uniq<LogicalAggregate>(group_index, aggregate_index, std::move(dedup_aggregates));
+	for (auto &group : prepared.Groups()) {
+		op->groups.push_back(group->Copy());
+	}
+	for (idx_t i = 0; i < bank.Identity().size(); i++) {
+		op->groups.push_back(
+		    make_uniq<BoundColumnRefExpression>(bank.Producer().Types()[i], bank.Identity()[i]));
+	}
+	// Keep null-extended misses separate from a legitimate nullable all-NULL
+	// identity tuple. Presence remains an independent witness and is never
+	// inferred from an identity component.
+	op->groups.push_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, bank.Presence()));
+	auto dedup_group_count = op->groups.size();
+	vector<LogicalType> output_types;
+	for (auto &group : op->groups) {
+		output_types.push_back(group->GetReturnType());
+	}
+	for (auto &aggregate : op->expressions) {
+		output_types.push_back(aggregate->GetReturnType());
+	}
+	vector<Identifier> output_names;
+	for (idx_t i = 0; i < output_types.size(); i++) {
+		output_names.emplace_back(StringUtil::Format("measure_d_%llu", i));
+	}
+	DeduplicationLayout layout(prepared.Groups().size(), dedup_group_count, std::move(sources), presence_aggregate,
+	                           std::move(membership_aggregates), std::move(output_types), std::move(output_names));
+	return DeduplicationPlan(std::move(op), group_index, aggregate_index, std::move(layout));
+}
+
+StagedMeasureAggregate BuildSingleBank(ClientContext &context, Binder &binder, PreparedMeasureAggregate &prepared) {
 	// Canonical correctness kernel for one producer bank:
 	//
 	//   D = GROUP BY (G, Q, P)
@@ -235,55 +429,8 @@ BuiltMeasureAggregate BuildSingleBank(ClientContext &context, Binder &binder, Pr
 		}
 	}
 
-	auto &input = MeasureAggregateLoweringState::MutableInput(prepared);
-	auto &bank = prepared.Banks()[0];
-	vector<ColumnBinding> sources;
-	for (auto &call : prepared.Calls()) {
-		vector<ColumnBinding> call_sources;
-		LogicalColumnFlow::CollectExpressionBindings(call.Definition(), call_sources);
-		LogicalColumnFlow::AppendUniqueBindings(sources, call_sources);
-	}
-
-	auto dedup_group_index = binder.GenerateTableIndex();
-	auto dedup_aggregate_index = binder.GenerateTableIndex();
-	vector<unique_ptr<Expression>> dedup_aggregates;
-	LogicalColumnFlow::BindingMap source_remap;
-	for (idx_t i = 0; i < sources.size(); i++) {
-		auto type = RequireBindingType(input, sources[i]);
-		dedup_aggregates.push_back(BindFirst(
-		    context, type, sources[i], make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, bank.Presence())));
-		source_remap[sources[i].table_index][sources[i].column_index] =
-		    ColumnBinding(dedup_aggregate_index, ProjectionIndex(i));
-	}
-
-	auto presence_output = dedup_aggregates.size();
-	dedup_aggregates.push_back(
-	    BindBoolOr(context, make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, bank.Presence())));
-	vector<idx_t> membership_outputs;
-	membership_outputs.reserve(prepared.Calls().size());
-	for (auto &call : prepared.Calls()) {
-		if (!call.Filter()) {
-			membership_outputs.push_back(presence_output);
-			continue;
-		}
-		auto membership = make_uniq<BoundConjunctionExpression>(
-		    ExpressionType::CONJUNCTION_AND, make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, bank.Presence()),
-		    call.Filter()->Copy());
-		membership_outputs.push_back(dedup_aggregates.size());
-		dedup_aggregates.push_back(BindBoolOr(context, std::move(membership)));
-	}
-
-	auto dedup = make_uniq<LogicalAggregate>(dedup_group_index, dedup_aggregate_index, std::move(dedup_aggregates));
-	for (auto &group : prepared.Groups()) {
-		dedup->groups.push_back(group->Copy());
-	}
-	for (idx_t i = 0; i < bank.Identity().size(); i++) {
-		dedup->groups.push_back(make_uniq<BoundColumnRefExpression>(bank.Producer().Types()[i], bank.Identity()[i]));
-	}
-	// Keep null-extended misses separate from a legitimate nullable all-NULL
-	// identity tuple. Presence remains an independent witness and is never
-	// inferred from an identity component.
-	dedup->groups.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, bank.Presence()));
+	auto dedup = BuildDeduplicationPlan(context, binder, prepared);
+	auto source_remap = dedup.Layout().DirectSourceRemap(dedup.AggregateIndex());
 
 	auto final_group_index = binder.GenerateTableIndex();
 	auto final_aggregate_index = binder.GenerateTableIndex();
@@ -296,13 +443,14 @@ BuiltMeasureAggregate BuildSingleBank(ClientContext &context, Binder &binder, Pr
 		}
 		auto definition = LogicalColumnFlow::CopyWithRemappedBindings(call.Definition(), source_remap);
 		unique_ptr<Expression> membership = make_uniq<BoundColumnRefExpression>(
-		    LogicalType::BOOLEAN, ColumnBinding(dedup_aggregate_index, ProjectionIndex(presence_output)));
-		if (membership_outputs[call_idx] != presence_output) {
+		    LogicalType::BOOLEAN, dedup.Layout().DirectPresence(dedup.AggregateIndex()));
+		if (dedup.Layout().DirectMembership(dedup.AggregateIndex(), call_idx) !=
+		    dedup.Layout().DirectPresence(dedup.AggregateIndex())) {
 			membership =
 			    Conjoin(std::move(membership),
 			            make_uniq<BoundColumnRefExpression>(
 			                LogicalType::BOOLEAN,
-			                ColumnBinding(dedup_aggregate_index, ProjectionIndex(membership_outputs[call_idx]))));
+			                dedup.Layout().DirectMembership(dedup.AggregateIndex(), call_idx)));
 		}
 		auto output =
 		    ExtractAggregateAtoms(std::move(definition), *membership, final_aggregate_index, final_aggregates);
@@ -328,7 +476,7 @@ BuiltMeasureAggregate BuildSingleBank(ClientContext &context, Binder &binder, Pr
 	auto final = make_uniq<LogicalAggregate>(final_group_index, final_aggregate_index, std::move(final_aggregates));
 	for (idx_t i = 0; i < prepared.Groups().size(); i++) {
 		final->groups.push_back(make_uniq<BoundColumnRefExpression>(
-		    prepared.Groups()[i]->GetReturnType(), ColumnBinding(dedup_group_index, ProjectionIndex(i))));
+		    prepared.Groups()[i]->GetReturnType(), dedup.Layout().DirectGroup(dedup.GroupIndex(), i)));
 	}
 
 	auto output_index = binder.GenerateTableIndex();
@@ -347,7 +495,7 @@ BuiltMeasureAggregate BuildSingleBank(ClientContext &context, Binder &binder, Pr
 		    ColumnBinding(output_index, ProjectionIndex(output_expressions.size() - 1));
 	}
 	auto output = make_uniq<LogicalProjection>(output_index, std::move(output_expressions));
-	return {std::move(dedup), std::move(final), std::move(output), std::move(replacements)};
+	return StagedMeasureAggregate(std::move(dedup), std::move(final), std::move(output), std::move(replacements));
 }
 
 bool ContainsMeasureCall(LogicalAggregate &aggregate) {
@@ -402,11 +550,8 @@ LogicalColumnFlow::BindingMap RewriteMeasureAggregates(ClientContext &context, B
 	auto original = MeasureAggregateLoweringState::CommitAndTakeAggregate(*prepared);
 	auto input = std::move(original->Cast<LogicalAggregate>().children[0]);
 	strip_plan.Apply();
-	built.dedup->children.push_back(std::move(input));
-	built.final->children.push_back(std::move(built.dedup));
-	built.output->children.push_back(std::move(built.final));
-	plan = std::move(built.output);
-	MergeBindingMaps(child_replacements, built.replacements);
+	plan = built.Finish(std::move(input));
+	MergeBindingMaps(child_replacements, built.Replacements());
 	return child_replacements;
 }
 
