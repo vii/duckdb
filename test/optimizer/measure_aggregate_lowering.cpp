@@ -7,6 +7,7 @@
 #include "duckdb/parser/parser.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/planner.hpp"
 
 namespace duckdb {
@@ -63,6 +64,14 @@ bool ContainsPlannerOnlyMeasure(LogicalOperator &op) {
 	return found;
 }
 
+idx_t CountOperators(LogicalOperator &op, LogicalOperatorType type) {
+	idx_t result = op.type == type ? 1 : 0;
+	for (auto &child : op.children) {
+		result += CountOperators(*child, type);
+	}
+	return result;
+}
+
 string PrepareMeasureLoweringParquet(Connection &con) {
 	auto path = TestCreatePath("measure_aggregate_lowering.parquet");
 	TestDeleteFile(path);
@@ -75,7 +84,7 @@ string PrepareMeasureLoweringParquet(Connection &con) {
 string PrepareMeasureExecutionParquet(Connection &con) {
 	auto path = TestCreatePath("measure_aggregate_execution.parquet");
 	TestDeleteFile(path);
-	REQUIRE_NO_FAIL(con.Query("COPY (SELECT * FROM (VALUES (2023, 10), (2023, 10), (2024, 5)) "
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT * FROM (VALUES (2023, 10), (2023, 10), (2024, 5), (NULL, 7)) "
 	                          "facts(yr, revenue)) TO '" +
 	                          path + "' (FORMAT PARQUET)"));
 	return path;
@@ -147,17 +156,51 @@ TEST_CASE("Canonical measure lowering accepts common floating reducers", "[optim
 	TestDeleteFile(path);
 }
 
-TEST_CASE("Canonical D/A lowering fails before commit for shifted contexts", "[optimizer][measure][lowering]") {
+TEST_CASE("Canonical context lowering shares D for current and prior revenue", "[optimizer][measure][lowering]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	auto path = PrepareMeasureLoweringParquet(con);
+	auto path = PrepareMeasureExecutionParquet(con);
 
 	con.context->transaction.BeginTransaction();
-	REQUIRE_THROWS_WITH(PlanMeasureLoweringQuery(con, "SELECT yr, measure_agg(total AT (SET yr = yr - 1)) "
+	auto query = "SELECT yr, measure_agg(total) AS revenue, "
+	             "       measure_agg(total AT (SET yr = yr - 1)) AS prior_revenue, "
+	             "       measure_agg(scaled AT (SET yr = yr - 1)) AS prior_scaled "
+	             "FROM (SELECT yr, MEASURE total:sum(revenue), MEASURE scaled:sum(revenue) * 2 "
+	             "      FROM read_parquet('" +
+	             path + "')) s GROUP BY yr ORDER BY yr NULLS LAST";
+	auto plan = PlanMeasureLoweringQuery(con, query);
+	Planner::VerifyPlan(*con.context, plan);
+	REQUIRE(!ContainsPlannerOnlyMeasure(*plan));
+	REQUIRE(CountOperators(*plan, LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) == 1);
+	REQUIRE(CountOperators(*plan, LogicalOperatorType::LOGICAL_CTE_REF) == 2);
+	con.context->transaction.Commit();
+
+	auto CheckResult = [&]() {
+		auto result = con.Query(query);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {2023, 2024, Value()}));
+		REQUIRE(CHECK_COLUMN(result, 1, {20, 5, 7}));
+		REQUIRE(CHECK_COLUMN(result, 2, {Value(), 20, Value()}));
+		REQUIRE(CHECK_COLUMN(result, 3, {Value(), 40, Value()}));
+	};
+	CheckResult();
+	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_optimizer"));
+	CheckResult();
+	TestDeleteFile(path);
+}
+
+TEST_CASE("Canonical SET lowering rejects a narrowed producer context", "[optimizer][measure][lowering]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto path = PrepareMeasureExecutionParquet(con);
+
+	con.context->transaction.BeginTransaction();
+	REQUIRE_THROWS_WITH(PlanMeasureLoweringQuery(con, "SELECT yr, measure_agg(total), "
+	                                                  "       measure_agg(total AT (SET yr = yr - 1)) "
 	                                                  "FROM (SELECT yr, MEASURE total:sum(revenue) "
 	                                                  "      FROM read_parquet('" +
-	                                                      path + "')) s GROUP BY yr"),
-	                    Catch::Matchers::Contains("context modifiers require context-membership lowering"));
+	                                                      path + "')) s WHERE yr = 2024 GROUP BY yr"),
+	                    Catch::Matchers::Contains("cannot widen a producer context narrowed by FILTER"));
 	con.context->transaction.Commit();
 	TestDeleteFile(path);
 }
