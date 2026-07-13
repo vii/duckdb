@@ -497,6 +497,20 @@ PreparedMeasureAggregate::PreparedMeasureAggregate(PreparedMeasureAggregate &&) 
 
 PreparedMeasureAggregate::~PreparedMeasureAggregate() = default;
 
+LogicalAggregate &PreparedMeasureAggregate::OwnedAggregate() {
+	return aggregate->Cast<LogicalAggregate>();
+}
+
+LogicalOperator &PreparedMeasureAggregate::MutableInput() {
+	return *aggregate->Cast<LogicalAggregate>().children[0];
+}
+
+unique_ptr<LogicalOperator> PreparedMeasureAggregate::CommitAndTakeAggregate() {
+	mutation_guard->Commit();
+	mutation_guard.reset();
+	return std::move(aggregate);
+}
+
 unique_ptr<PreparedMeasureAggregate> MeasureInvocationPreparationState::TryTake(ClientContext &context,
                                                                                 unique_ptr<LogicalOperator> candidate,
                                                                                 unique_ptr<LogicalOperator> &unprepared,

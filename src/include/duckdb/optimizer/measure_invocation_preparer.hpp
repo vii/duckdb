@@ -20,6 +20,8 @@ class ClientContext;
 class Expression;
 class LogicalAggregate;
 class LogicalOperator;
+class MeasureAggregateLowering;
+class MeasureAggregateLoweringState;
 class MeasureInvocationPreparationState;
 class MeasurePreparationMutationGuard;
 
@@ -128,11 +130,16 @@ public:
 	const vector<PreparedMeasureCall> &Calls() const;
 
 private:
+	friend class MeasureAggregateLowering;
+	friend class MeasureAggregateLoweringState;
 	friend class MeasureInvocationPreparationState;
 	PreparedMeasureAggregate(unique_ptr<LogicalOperator> aggregate,
 	                         unique_ptr<MeasurePreparationMutationGuard> mutation_guard,
 	                         vector<unique_ptr<Expression>> groups, vector<PreparedMeasureBank> banks,
 	                         vector<PreparedMeasureCall> calls);
+	LogicalAggregate &OwnedAggregate();
+	LogicalOperator &MutableInput();
+	unique_ptr<LogicalOperator> CommitAndTakeAggregate();
 
 	unique_ptr<LogicalOperator> aggregate;
 	unique_ptr<MeasurePreparationMutationGuard> mutation_guard;
