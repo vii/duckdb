@@ -12,11 +12,11 @@
 #include "duckdb/catalog/catalog_entry/aggregate_function_catalog_entry.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/string_util.hpp"
-#include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/optimizer/logical_column_flow.hpp"
 #include "duckdb/optimizer/measure_aggregate_call.hpp"
 #include "duckdb/optimizer/measure_invocation_preparer.hpp"
+#include "measure_canonical_plan.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
@@ -66,15 +66,6 @@ LogicalType RequireBindingType(LogicalOperator &input, const ColumnBinding &bind
 		throw InternalException("Prepared measure input lost required binding %s", binding.ToString());
 	}
 	return result;
-}
-
-unique_ptr<Expression> BindFirst(ClientContext &context, const LogicalType &type, const ColumnBinding &binding,
-                                 unique_ptr<Expression> filter) {
-	FunctionBinder binder(context);
-	vector<unique_ptr<Expression>> children;
-	children.push_back(make_uniq<BoundColumnRefExpression>(type, binding));
-	return binder.BindAggregateFunction(FirstFunctionGetter::GetFunction(type), std::move(children), std::move(filter),
-	                                    AggregateType::NON_DISTINCT);
 }
 
 unique_ptr<Expression> BindBoolOr(ClientContext &context, unique_ptr<Expression> child) {
@@ -420,13 +411,11 @@ DeduplicationPlan BuildDeduplicationPlan(ClientContext &context, Binder &binder,
 	vector<unique_ptr<Expression>> dedup_aggregates;
 	for (idx_t i = 0; i < sources.size(); i++) {
 		auto type = RequireBindingType(input, sources[i]);
-		dedup_aggregates.push_back(BindFirst(
-		    context, type, sources[i], make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, bank.Presence())));
+		dedup_aggregates.push_back(CanonicalMeasurePlan::BindCarrier(context, type, sources[i], bank.Presence()));
 	}
 
 	auto presence_aggregate = dedup_aggregates.size();
-	dedup_aggregates.push_back(
-	    BindBoolOr(context, make_uniq<BoundColumnRefExpression>(LogicalType::BOOLEAN, bank.Presence())));
+	dedup_aggregates.push_back(CanonicalMeasurePlan::BindPresence(context, bank.Presence()));
 	vector<idx_t> membership_aggregates;
 	membership_aggregates.reserve(prepared.Calls().size());
 	for (auto &call : prepared.Calls()) {

@@ -38,8 +38,10 @@ add_library_unity(
   logical_column_flow_policy.cpp
   logical_key_properties.cpp
   measure_aggregate_call.cpp
+  measure_canonical_plan.cpp
   measure_aggregate_lowering.cpp
   measure_invocation_preparer.cpp
+  measure_state_pushdown.cpp
   optimizer.cpp
   outer_join_simplification.cpp
   partial_aggregate_pushdown.cpp

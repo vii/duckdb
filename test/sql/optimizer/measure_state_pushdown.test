@@ -1,0 +1,269 @@
+# name: test/sql/optimizer/measure_state_pushdown.test
+# description: Producer-side aggregate states reduce canonical measure join fanout
+# group: [optimizer]
+
+statement ok
+CREATE TABLE msp_facts AS
+SELECT
+  (i % 16)::INTEGER AS account_key,
+  ((i // 16) % 4)::INTEGER AS product_key,
+  i::BIGINT AS fact_id,
+  1::INTEGER AS revenue
+FROM range(16384) values(i);
+
+# A NULL join component must not be turned into a matching producer group.
+statement ok
+INSERT INTO msp_facts VALUES (NULL, 1, 20000, 100);
+
+# NULL aggregate inputs remain at the producer grain and retain ordinary
+# SUM/COUNT null handling.
+statement ok
+INSERT INTO msp_facts VALUES (0, 0, NULL, NULL);
+
+statement ok
+CREATE TABLE msp_bridge AS
+SELECT
+  account_key::INTEGER AS account_key,
+  product_key::INTEGER AS product_key,
+  CASE WHEN account_key % 2 = 0 THEN 'east' ELSE 'west' END AS region,
+  duplicate::INTEGER AS duplicate
+FROM range(16) accounts(account_key), range(4) products(product_key), range(5) copies(duplicate);
+
+statement ok
+ANALYZE msp_facts;
+
+statement ok
+ANALYZE msp_bridge;
+
+statement ok
+SET debug_verify_serializer=true;
+
+# Equal-valued revenue rows remain distinct facts, while five bridge matches do
+# not multiply either the revenue or the fact count.
+query TII
+SELECT region, measure_agg(total_revenue), measure_agg(fact_count)
+FROM (
+  SELECT account_key, product_key,
+         MEASURE total_revenue:SUM(revenue),
+         MEASURE fact_count:COUNT(fact_id)
+  FROM msp_facts
+) measured
+LEFT JOIN msp_bridge USING (account_key, product_key)
+GROUP BY region
+ORDER BY region;
+----
+east	8192	8192
+west	8192	8192
+NULL	100	1
+
+# Parent projections and ordering must follow the replacement binding map.
+query TII
+SELECT region, total_revenue + 1, fact_count
+FROM (
+  SELECT region, measure_agg(total_revenue) AS total_revenue,
+         measure_agg(fact_count) AS fact_count
+  FROM (
+    SELECT account_key, product_key,
+           MEASURE total_revenue:SUM(revenue),
+           MEASURE fact_count:COUNT(fact_id)
+    FROM msp_facts
+  ) measured
+  LEFT JOIN msp_bridge USING (account_key, product_key)
+  GROUP BY region
+) report
+WHERE total_revenue > 0
+ORDER BY region;
+----
+east	8193	8192
+west	8193	8192
+NULL	101	1
+
+# Ungrouped reports and a mixed producer/dimension report grain use the same
+# state pipeline. The outer SUM also exercises binding repair above F.
+query I
+SELECT measure_agg(total_revenue)
+FROM (
+  SELECT account_key, product_key, MEASURE total_revenue:SUM(revenue)
+  FROM msp_facts
+) measured
+LEFT JOIN msp_bridge USING (account_key, product_key);
+----
+16484
+
+query I
+SELECT SUM(total_revenue)
+FROM (
+  SELECT region, account_key, measure_agg(total_revenue) AS total_revenue
+  FROM (
+    SELECT account_key, product_key, MEASURE total_revenue:SUM(revenue)
+    FROM msp_facts
+  ) measured
+  LEFT JOIN msp_bridge USING (account_key, product_key)
+  GROUP BY region, account_key
+) grouped;
+----
+16484
+
+statement ok
+SET debug_verify_serializer=false;
+
+# The selected alternative is composed entirely from native aggregate states.
+query II
+EXPLAIN SELECT region, measure_agg(total_revenue)
+FROM (
+  SELECT account_key, product_key, MEASURE total_revenue:SUM(revenue)
+  FROM msp_facts
+) measured
+LEFT JOIN msp_bridge USING (account_key, product_key)
+GROUP BY region;
+----
+physical_plan	<REGEX>:.*combine_aggr.*EXPORT_STATE.*
+
+# Disabling the dedicated pass retains the canonical ordinary-operator oracle.
+statement ok
+SET disabled_optimizers='measure_state_pushdown';
+
+query TII
+SELECT region, measure_agg(total_revenue), measure_agg(fact_count)
+FROM (
+  SELECT account_key, product_key,
+         MEASURE total_revenue:SUM(revenue),
+         MEASURE fact_count:COUNT(fact_id)
+  FROM msp_facts
+) measured
+LEFT JOIN msp_bridge USING (account_key, product_key)
+GROUP BY region
+ORDER BY region;
+----
+east	8192	8192
+west	8192	8192
+NULL	100	1
+
+statement ok
+SET disabled_optimizers='';
+
+# An INNER join can discard producer rows before their aggregate inputs are
+# evaluated. Without a total-match proof, it must retain the canonical plan.
+query II
+EXPLAIN SELECT region, measure_agg(total_revenue)
+FROM (
+  SELECT account_key, product_key, MEASURE total_revenue:SUM(revenue)
+  FROM msp_facts
+) measured
+JOIN msp_bridge USING (account_key, product_key)
+GROUP BY region;
+----
+physical_plan	<REGEX>:.*bool_or.*
+
+# A unique producer join key has no pre-aggregation collapse. The cost model
+# must retain the canonical plan even though the structural proof succeeds.
+statement ok
+CREATE TABLE msp_unique_bridge AS
+SELECT i::BIGINT AS fact_id, CASE WHEN i % 2 = 0 THEN 'east' ELSE 'west' END AS region
+FROM range(16384) values(i);
+
+statement ok
+ANALYZE msp_unique_bridge;
+
+query II
+EXPLAIN SELECT region, measure_agg(total_revenue)
+FROM (SELECT fact_id, MEASURE total_revenue:SUM(revenue) FROM msp_facts) measured
+LEFT JOIN msp_unique_bridge USING (fact_id)
+GROUP BY region;
+----
+physical_plan	<REGEX>:.*bool_or.*
+
+query TI
+SELECT region, measure_agg(total_revenue)
+FROM (SELECT fact_id, MEASURE total_revenue:SUM(revenue) FROM msp_facts) measured
+LEFT JOIN msp_unique_bridge USING (fact_id)
+GROUP BY region ORDER BY region;
+----
+east	8192
+west	8192
+NULL	100
+
+# Regression: aggregating unmatched producer rows before an INNER join can
+# raise an overflow that canonical D/A never observes. INNER therefore remains
+# a fallback until the pass has a total-match or exact semijoin certificate.
+statement ok
+CREATE TABLE msp_overflow_facts AS
+SELECT CASE WHEN i < 14000 THEN 0 WHEN i < 15384 THEN 1 ELSE 2 END::INTEGER AS k,
+       CASE WHEN i < 14000 OR i >= 15384 THEN 1::DECIMAL(38,0)
+            ELSE 99999999999999999999999999999999999999::DECIMAL(38,0) END AS amount
+FROM range(16384) values(i);
+
+statement ok
+CREATE TABLE msp_overflow_bridge(k INTEGER);
+
+statement ok
+INSERT INTO msp_overflow_bridge VALUES (0), (2);
+
+statement ok
+ANALYZE msp_overflow_facts;
+
+statement ok
+ANALYZE msp_overflow_bridge;
+
+query I
+SELECT measure_agg(total_amount)
+FROM (SELECT k, MEASURE total_amount:SUM(amount) FROM msp_overflow_facts) measured
+JOIN msp_overflow_bridge USING (k);
+----
+15000
+
+# Regression: changing association can introduce an exact-state overflow even
+# on a producer-retaining LEFT join. Canonical aggregation sees alternating
+# positive/negative facts and returns zero; P would first group each sign by k.
+statement ok
+SET threads=1;
+
+statement ok
+CREATE TABLE msp_cancel_facts AS
+SELECT 2022::INTEGER AS yr, (i % 2)::INTEGER AS k, i::BIGINT AS id,
+       CASE WHEN i % 2 = 0
+            THEN  90000000000000000000000000000000000000::DECIMAL(38,0)
+            ELSE -90000000000000000000000000000000000000::DECIMAL(38,0)
+       END AS amount
+FROM range(8192) values(i);
+
+statement ok
+CREATE TABLE msp_cancel_bridge AS
+SELECT 2022::INTEGER AS yr, k::INTEGER AS k
+FROM range(2) keys(k), range(5) copies(duplicate);
+
+statement ok
+ANALYZE msp_cancel_facts;
+
+statement ok
+ANALYZE msp_cancel_bridge;
+
+query I
+SELECT measure_agg(total_amount)
+FROM (
+  SELECT k, id, MEASURE total_amount:SUM(amount)
+  FROM msp_cancel_facts
+) measured
+LEFT JOIN msp_cancel_bridge USING (k);
+----
+0
+
+query II
+EXPLAIN SELECT measure_agg(total_amount)
+FROM (
+  SELECT k, id, MEASURE total_amount:SUM(amount)
+  FROM msp_cancel_facts
+) measured
+LEFT JOIN msp_cancel_bridge USING (k);
+----
+physical_plan	<REGEX>:.*bool_or.*
+
+query II
+EXPLAIN SELECT measure_agg(average_amount)
+FROM (
+  SELECT k, id, MEASURE average_amount:AVG(amount)
+  FROM msp_cancel_facts
+) measured
+LEFT JOIN msp_cancel_bridge USING (k);
+----
+physical_plan	<REGEX>:.*bool_or.*

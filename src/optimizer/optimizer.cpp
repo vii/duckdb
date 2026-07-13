@@ -23,6 +23,7 @@
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/limit_pushdown.hpp"
+#include "duckdb/optimizer/measure_state_pushdown.hpp"
 #include "duckdb/optimizer/regex_range_filter.hpp"
 #include "duckdb/optimizer/remove_duplicate_groups.hpp"
 #include "duckdb/optimizer/remove_unused_columns.hpp"
@@ -288,6 +289,10 @@ void Optimizer::RunBuiltInOptimizers() {
 		JoinOrderOptimizer optimizer(context);
 		plan = optimizer.Optimize(std::move(plan));
 	});
+
+	// Recognize the mandatory canonical measure plan before generic aggregate
+	// rewrites can change its certified D/A boundary.
+	RunOptimizer(OptimizerType::MEASURE_STATE_PUSHDOWN, [&]() { MeasureStatePushdown::Optimize(*this, plan); });
 
 	// Pre-aggregate SUM/COUNT below joins when GROUP BY is on dimension columns
 	// and the fact side dominates cardinality — reduces probe-side work.
