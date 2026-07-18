@@ -45,9 +45,6 @@ public:
 			name = std::move(candidate);
 		}
 	}
-	void MergeNameFrom(const LogicalColumnFlowBinding &other) {
-		FillMissingName(other.name);
-	}
 
 private:
 	ColumnBinding binding;
@@ -62,7 +59,6 @@ class LogicalColumnFlow {
 public:
 	using BindingMap = unordered_map<TableIndex, unordered_map<ProjectionIndex, ColumnBinding>>;
 
-	static bool OperatorHasOutputType(LogicalOperator &op, LogicalTypeId type_id);
 	static bool OperatorOutputsChildBindings(LogicalOperator &op, idx_t child_idx);
 	static bool OperatorCanPropagateHiddenBinding(LogicalOperator &op, idx_t child_idx);
 	static bool OperatorIsHiddenBindingBarrier(LogicalOperator &op, idx_t child_idx);
@@ -96,14 +92,10 @@ public:
 	static void CollectExpressionBindings(const Expression &expr, vector<ColumnBinding> &result);
 	static void CollectExpressionBindingInfos(const Expression &expr, vector<LogicalColumnFlowBinding> &result);
 	static void AppendUniqueBindings(vector<ColumnBinding> &target, const vector<ColumnBinding> &source);
-	static const LogicalColumnFlowBinding *FindBindingInfo(const vector<LogicalColumnFlowBinding> &infos,
-	                                                       const ColumnBinding &binding);
 	static void RemapExpressionBindings(Expression &expr, const BindingMap &binding_map);
 	static unique_ptr<Expression> CopyWithRemappedBindings(const Expression &expr, const BindingMap &binding_map);
 	static ColumnBinding RemapBinding(const ColumnBinding &binding, const BindingMap &binding_map);
 	static void RemapCollectedBindings(vector<ColumnBinding> &bindings, const BindingMap &binding_map);
-	static void RemapOperatorExpressionsAbove(LogicalOperator &op, LogicalOperator &stop,
-	                                          const BindingMap &binding_map);
 	static bool GetOutputBindingType(LogicalOperator &op, const ColumnBinding &binding, LogicalType &type);
 
 	//! Resolve a binding to the expression that defines it, or follow direct-copy
@@ -127,11 +119,6 @@ public:
 	                                vector<ColumnBinding> &visible);
 
 	static string HiddenBindingBarrierHint();
-	static string FormatHiddenBindingBarrierError(const string &hidden_binding, const string &barrier);
-	static string FormatHiddenBindingExposeError(const string &hidden_bindings, LogicalOperatorType type,
-	                                             const string &action);
-	static string FormatHiddenBindingPropagationError(const string &hidden_bindings, LogicalOperatorType type,
-	                                                  const string &action);
 };
 
 } // namespace duckdb

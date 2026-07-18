@@ -174,17 +174,6 @@ bool ColumnFlowCanInlineProjectionExpression(LogicalOperator &child, const Expre
 
 } // namespace
 
-bool LogicalColumnFlow::OperatorHasOutputType(LogicalOperator &op, LogicalTypeId type_id) {
-	// Callers resolve types once at the plan root; re-resolving per node would
-	// make a full-plan scan quadratic.
-	for (auto &type : op.types) {
-		if (type.id() == type_id) {
-			return true;
-		}
-	}
-	return false;
-}
-
 bool LogicalColumnFlow::OperatorOutputsChildBindings(LogicalOperator &op, idx_t child_idx) {
 	auto policy = ColumnFlowGetOperatorPolicy(op.type);
 	switch (policy.ChildBindingFlow()) {
@@ -353,16 +342,6 @@ void LogicalColumnFlow::AppendUniqueBindings(vector<ColumnBinding> &target, cons
 	}
 }
 
-const LogicalColumnFlowBinding *LogicalColumnFlow::FindBindingInfo(const vector<LogicalColumnFlowBinding> &infos,
-                                                                   const ColumnBinding &binding) {
-	for (auto &info : infos) {
-		if (info.Matches(binding)) {
-			return &info;
-		}
-	}
-	return nullptr;
-}
-
 void LogicalColumnFlow::RemapExpressionBindings(Expression &expr, const BindingMap &binding_map) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		auto &col_ref = expr.Cast<BoundColumnRefExpression>();
@@ -394,18 +373,6 @@ void LogicalColumnFlow::RemapCollectedBindings(vector<ColumnBinding> &bindings, 
 		ColumnFlowAppendUniqueBinding(remapped, RemapBinding(binding, binding_map));
 	}
 	bindings = std::move(remapped);
-}
-
-void LogicalColumnFlow::RemapOperatorExpressionsAbove(LogicalOperator &op, LogicalOperator &stop,
-                                                      const BindingMap &binding_map) {
-	if (&op == &stop) {
-		return;
-	}
-	LogicalOperatorVisitor::EnumerateExpressions(
-	    op, [&](unique_ptr<Expression> *expr) { RemapExpressionBindings(**expr, binding_map); });
-	for (auto &child : op.children) {
-		RemapOperatorExpressionsAbove(*child, stop, binding_map);
-	}
 }
 
 bool LogicalColumnFlow::GetOutputBindingType(LogicalOperator &op, const ColumnBinding &binding, LogicalType &type) {
@@ -574,26 +541,6 @@ string LogicalColumnFlow::HiddenBindingBarrierHint() {
 	return "Operators that change row identity or compare whole rows (for example DISTINCT, ordinary aggregates, "
 	       "PIVOT, materialized CTEs, UNION DISTINCT, EXCEPT, and INTERSECT) cannot receive hidden optimizer "
 	       "columns without changing query semantics.";
-}
-
-string LogicalColumnFlow::FormatHiddenBindingBarrierError(const string &hidden_binding, const string &barrier) {
-	return StringUtil::Format("%s reaches logical operator %s, which is not classified as safe for hidden binding "
-	                          "propagation",
-	                          hidden_binding, barrier);
-}
-
-string LogicalColumnFlow::FormatHiddenBindingExposeError(const string &hidden_bindings, LogicalOperatorType type,
-                                                         const string &action) {
-	return StringUtil::Format("Could not expose %s through logical operator %s %s. This operator has not been "
-	                          "classified as safe for hidden binding propagation.",
-	                          hidden_bindings, LogicalOperatorToString(type), action);
-}
-
-string LogicalColumnFlow::FormatHiddenBindingPropagationError(const string &hidden_bindings, LogicalOperatorType type,
-                                                              const string &action) {
-	return StringUtil::Format("Could not propagate %s through logical operator %s %s. This operator outputs child "
-	                          "columns but is not classified as safe for hidden binding propagation.",
-	                          hidden_bindings, LogicalOperatorToString(type), action);
 }
 
 } // namespace duckdb
