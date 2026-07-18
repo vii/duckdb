@@ -60,6 +60,34 @@ bool MeasureStateProof::Matches(const LogicalOperator &candidate) const {
 	       CanonicalDedupProof::Matches(dedup.get());
 }
 
+ContextBranchProof::ContextBranchProof(LogicalAggregate &aggregate_p, LogicalCTERef &reference_p,
+                                       vector<idx_t> state_slots_p)
+    : aggregate(aggregate_p), cte_ref(reference_p), state_slots(std::move(state_slots_p)) {
+}
+
+ContextMeasureStateProof::ContextMeasureStateProof(LogicalMaterializedCTE &cte_p, LogicalOperator &definition_root_p,
+                                                   LogicalOperator &consumer_root_p, CanonicalDedupProof dedup_p,
+                                                   vector<ContextBranchProof> branches_p,
+                                                   vector<MeasureStateAtomCandidate> atoms_p)
+    : CanonicalDedupProof(std::move(dedup_p)), cte(cte_p), definition_root(definition_root_p),
+      consumer_root(consumer_root_p), branches(std::move(branches_p)), atoms(std::move(atoms_p)) {
+}
+
+bool ContextMeasureStateProof::Matches(const LogicalOperator &candidate) const {
+	if (&candidate != &cte.get() || candidate.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+	    candidate.children.size() != 2 || candidate.children[0].get() != &definition_root.get() ||
+	    candidate.children[1].get() != &consumer_root.get() || !CanonicalDedupProof::Matches(dedup.get())) {
+		return false;
+	}
+	for (auto &branch : branches) {
+		if (branch.aggregate.get().children.size() != 1 ||
+		    branch.aggregate.get().children[0].get() != &branch.cte_ref.get()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 //! A cardinality-preserving adapter introduced by measure binding and projection
 //! pull-up. Resolution deliberately stops at the join output: resolving through
 //! the whole subtree would lose the child binding needed for side certification.
@@ -174,14 +202,8 @@ bool HasReassociationSafeState(const BoundAggregateExpression &aggregate) {
 	}
 }
 
-bool IsKnownStateReducer(const BoundAggregateExpression &aggregate) {
+bool IsSemanticallyDecomposableReducer(const BoundAggregateExpression &aggregate) {
 	auto &function = aggregate.Function();
-	if (!function.HasStateCombineCallback() || function.HasStateDestructorCallback() ||
-	    !function.HasStateSizeCallback() || !function.HasStateFinalizeCallback() ||
-	    !function.HasGetStateTypeCallback() ||
-	    function.HasExportAggregateStateCallback() != function.HasImportAggregateStateCallback()) {
-		return false;
-	}
 	if (!HasReassociationSafeState(aggregate)) {
 		return false;
 	}
@@ -395,7 +417,7 @@ unique_ptr<MeasureStateProof> TryProve(Optimizer &optimizer, LogicalOperator &ca
 		auto &atom = reporting.expressions[i]->Cast<BoundAggregateExpression>();
 		if (!atom.GetFilter() || !IsRefTo(*atom.GetFilter(), dedup_presence) || atom.IsDistinct() ||
 		    atom.GetOrderBys() || atom.StateExportMode() != AggregateStateExportMode::NONE ||
-		    !IsKnownStateReducer(atom)) {
+		    !IsSemanticallyDecomposableReducer(atom)) {
 			return nullptr;
 		}
 		auto copy = unique_ptr_cast<Expression, BoundAggregateExpression>(atom.Copy());
@@ -426,6 +448,208 @@ unique_ptr<MeasureStateProof> TryProve(Optimizer &optimizer, LogicalOperator &ca
 		}
 	}
 	return make_uniq<MeasureStateProof>(reporting, std::move(*bank), std::move(atoms));
+}
+
+bool CollectContextBranches(LogicalOperator &op, TableIndex cte_index,
+                            vector<pair<LogicalAggregate *, LogicalCTERef *>> &branches) {
+	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op.children.size() == 1 &&
+	    op.children[0]->type == LogicalOperatorType::LOGICAL_CTE_REF) {
+		auto &reference = op.children[0]->Cast<LogicalCTERef>();
+		if (reference.cte_index != cte_index) {
+			return false;
+		}
+		branches.emplace_back(&op.Cast<LogicalAggregate>(), &reference);
+		return true;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF && op.Cast<LogicalCTERef>().cte_index == cte_index) {
+		return false;
+	}
+	// This is the exact grammar emitted by canonical SET lowering. Keeping it
+	// narrow makes copying and repairing every branch a certified operation.
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_PROJECTION:
+	case LogicalOperatorType::LOGICAL_FILTER:
+	case LogicalOperatorType::LOGICAL_ORDER_BY:
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		break;
+	default:
+		return false;
+	}
+	for (auto &child : op.children) {
+		if (!CollectContextBranches(*child, cte_index, branches)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+idx_t FindOrAddStateAtom(vector<MeasureStateAtomCandidate> &atoms, unique_ptr<BoundAggregateExpression> aggregate) {
+	for (idx_t i = 0; i < atoms.size(); i++) {
+		if (Expression::Equals(*atoms[i].aggregate, *aggregate)) {
+			return i;
+		}
+	}
+	auto result = atoms.size();
+	atoms.emplace_back(result, std::move(aggregate));
+	return result;
+}
+
+bool TraceContextDefinitionBinding(LogicalOperator &root, LogicalAggregate &dedup, ColumnBinding binding,
+                                   ColumnBinding &result) {
+	auto current = &root;
+	while (current != &dedup) {
+		if (current->type != LogicalOperatorType::LOGICAL_PROJECTION || current->children.size() != 1) {
+			return false;
+		}
+		auto &projection = current->Cast<LogicalProjection>();
+		if (binding.table_index != projection.table_index || binding.column_index >= projection.expressions.size() ||
+		    !IsDirectRef(*projection.expressions[binding.column_index], binding)) {
+			return false;
+		}
+		current = current->children[0].get();
+	}
+	if ((binding.table_index != dedup.group_index || binding.column_index >= dedup.groups.size()) &&
+	    (binding.table_index != dedup.aggregate_index || binding.column_index >= dedup.expressions.size())) {
+		return false;
+	}
+	result = binding;
+	return true;
+}
+
+bool TraceContextDefinition(LogicalOperator &root, LogicalAggregate *&dedup, vector<ColumnBinding> &bindings) {
+	auto current = &root;
+	while (current->type == LogicalOperatorType::LOGICAL_PROJECTION && current->children.size() == 1) {
+		current = current->children[0].get();
+	}
+	if (current->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		return false;
+	}
+	dedup = &current->Cast<LogicalAggregate>();
+	for (auto &binding : root.GetColumnBindings()) {
+		ColumnBinding source;
+		if (!TraceContextDefinitionBinding(root, *dedup, binding, source)) {
+			return false;
+		}
+		bindings.push_back(source);
+	}
+	return true;
+}
+
+unique_ptr<ContextMeasureStateProof> TryProveContext(Optimizer &optimizer, LogicalOperator &candidate) {
+	if (candidate.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE || candidate.children.size() != 2) {
+		return nullptr;
+	}
+	auto &cte = candidate.Cast<LogicalMaterializedCTE>();
+	if (cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS || !cte.correlated_columns.empty()) {
+		return nullptr;
+	}
+	vector<pair<LogicalAggregate *, LogicalCTERef *>> raw_branches;
+	if (!CollectContextBranches(*candidate.children[1], cte.table_index, raw_branches) || raw_branches.size() < 2) {
+		return nullptr;
+	}
+	const auto report_group_count = raw_branches[0].first->groups.size();
+	LogicalAggregate *dedup_ptr;
+	vector<ColumnBinding> definition_bindings;
+	if (!TraceContextDefinition(*candidate.children[0], dedup_ptr, definition_bindings)) {
+		return nullptr;
+	}
+	auto &dedup = *dedup_ptr;
+	auto bank = TryProveDedup(optimizer, dedup, report_group_count);
+	if (!bank || cte.column_count != definition_bindings.size()) {
+		return nullptr;
+	}
+
+	vector<ContextBranchProof> branches;
+	vector<MeasureStateAtomCandidate> atoms;
+	vector<bool> used_carriers(bank->presence_output, false);
+	for (auto &raw_branch : raw_branches) {
+		auto &aggregate = *raw_branch.first;
+		auto &reference = *raw_branch.second;
+		if (!aggregate.grouping_sets.empty() || !aggregate.grouping_functions.empty() ||
+		    aggregate.expressions.empty() || aggregate.groups.size() != report_group_count ||
+		    reference.correlated_columns != 0 || reference.is_recurring ||
+		    reference.chunk_types.size() != cte.column_count) {
+			return nullptr;
+		}
+		for (idx_t i = 0; i < report_group_count; i++) {
+			ColumnBinding group;
+			if (!IsDirectRef(*aggregate.groups[i], group) || group.table_index != reference.table_index ||
+			    group.column_index >= definition_bindings.size() ||
+			    definition_bindings[group.column_index.GetIndex()] !=
+			        ColumnBinding(dedup.group_index, ProjectionIndex(i)) ||
+			    aggregate.groups[i]->GetReturnType() != dedup.groups[i]->GetReturnType()) {
+				return nullptr;
+			}
+		}
+
+		LogicalColumnFlow::BindingMap source_remap;
+		idx_t presence_column = DConstants::INVALID_INDEX;
+		for (idx_t i = 0; i < definition_bindings.size(); i++) {
+			auto &binding = definition_bindings[i];
+			if (binding == ColumnBinding(dedup.aggregate_index, ProjectionIndex(bank->presence_output))) {
+				presence_column = i;
+				continue;
+			}
+			if (binding.table_index != dedup.aggregate_index || binding.column_index >= bank->presence_output) {
+				continue;
+			}
+			auto source = LogicalColumnFlow::RemapBinding(binding, bank->carrier_remap);
+			if (!source.table_index.IsValid()) {
+				return nullptr;
+			}
+			source_remap[reference.table_index][ProjectionIndex(i)] = source;
+		}
+		if (presence_column == DConstants::INVALID_INDEX) {
+			return nullptr;
+		}
+		auto presence = ColumnBinding(reference.table_index, ProjectionIndex(presence_column));
+		vector<idx_t> state_slots;
+		for (auto &expression : aggregate.expressions) {
+			if (expression->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
+				return nullptr;
+			}
+			auto &atom = expression->Cast<BoundAggregateExpression>();
+			if (!atom.GetFilter() || !IsRefTo(*atom.GetFilter(), presence) || atom.IsDistinct() || atom.GetOrderBys() ||
+			    atom.StateExportMode() != AggregateStateExportMode::NONE || !IsSemanticallyDecomposableReducer(atom)) {
+				return nullptr;
+			}
+			auto copy = unique_ptr_cast<Expression, BoundAggregateExpression>(atom.Copy());
+			copy->GetFilterMutable().reset();
+			vector<ColumnBinding> old_bindings;
+			LogicalColumnFlow::CollectExpressionBindings(*copy, old_bindings);
+			for (auto &binding : old_bindings) {
+				if (binding.table_index != reference.table_index ||
+				    binding.column_index >= definition_bindings.size()) {
+					return nullptr;
+				}
+				auto &source = definition_bindings[binding.column_index.GetIndex()];
+				if (source.table_index != dedup.aggregate_index || source.column_index >= bank->presence_output) {
+					return nullptr;
+				}
+				used_carriers[source.column_index.GetIndex()] = true;
+			}
+			LogicalColumnFlow::RemapExpressionBindings(*copy, source_remap);
+			vector<ColumnBinding> sources;
+			LogicalColumnFlow::CollectExpressionBindings(*copy, sources);
+			for (auto &source : sources) {
+				auto side = GetBindingSide(bank->join.get(), source);
+				if ((side != BindingSide::LEFT && side != BindingSide::RIGHT) ||
+				    SideIndex(side) != bank->producer_child) {
+					return nullptr;
+				}
+			}
+			copy->GetFilterMutable() = bank->raw_presence->Copy();
+			state_slots.push_back(FindOrAddStateAtom(atoms, std::move(copy)));
+		}
+		branches.emplace_back(aggregate, reference, std::move(state_slots));
+	}
+	for (auto used : used_carriers) {
+		if (!used) {
+			return nullptr;
+		}
+	}
+	return make_uniq<ContextMeasureStateProof>(cte, *candidate.children[0], *candidate.children[1], std::move(*bank),
+	                                           std::move(branches), std::move(atoms));
 }
 
 } // namespace measure_state

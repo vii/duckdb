@@ -267,3 +267,187 @@ FROM (
 LEFT JOIN msp_cancel_bridge USING (k);
 ----
 physical_plan	<REGEX>:.*bool_or.*
+
+# Current/prior revenue materializes one shared state bank. P and M execute
+# once; each context branch only combines and finalizes the much smaller bank.
+statement ok
+SET debug_verify_serializer=true;
+
+statement ok
+CREATE TABLE msp_inventory AS
+SELECT i::BIGINT AS inventory_id, (2022 + i % 3)::INTEGER AS yr,
+       (i % 30)::INTEGER AS sku, 1::INTEGER AS revenue
+FROM range(9000) values(i);
+
+statement ok
+INSERT INTO msp_inventory VALUES (9000, 2024, 999, 5), (9001, NULL, 999, 7);
+
+statement ok
+CREATE TABLE msp_sales AS
+SELECT yr::INTEGER AS yr, sku::INTEGER AS sku, duplicate::INTEGER AS duplicate
+FROM range(2022, 2025) years(yr), range(30) skus(sku), range(5) copies(duplicate);
+
+statement ok
+ANALYZE msp_inventory;
+
+statement ok
+ANALYZE msp_sales;
+
+query IIIIIII
+SELECT yr,
+       measure_agg(revenue_measure),
+       measure_agg(revenue_measure AT (SET yr = yr - 1)),
+       measure_agg(scaled_measure),
+       measure_agg(scaled_measure AT (SET yr = yr - 1)),
+       measure_agg(row_count),
+       measure_agg(row_count AT (SET yr = yr - 1))
+FROM (
+  SELECT yr, sku,
+         MEASURE revenue_measure:SUM(revenue),
+         MEASURE scaled_measure:SUM(revenue) * 2,
+         MEASURE row_count:COUNT(inventory_id)
+  FROM msp_inventory
+) measured
+LEFT JOIN msp_sales USING (yr, sku)
+GROUP BY yr ORDER BY yr NULLS LAST;
+----
+2022	3000	NULL	6000	NULL	3000	NULL
+2023	3000	3000	6000	6000	3000	3000
+2024	3005	3000	6010	6000	3001	3000
+NULL	7	NULL	14	NULL	1	NULL
+
+statement ok
+SET debug_verify_serializer=false;
+
+# One materialized state bank feeds more than two contexts without duplicating
+# P or M. Each additional branch contains only its own U/F pair.
+query IIII
+SELECT yr, measure_agg(revenue_measure),
+       measure_agg(revenue_measure AT (SET yr = yr - 1)),
+       measure_agg(revenue_measure AT (SET yr = yr - 2))
+FROM (
+  SELECT yr, sku, MEASURE revenue_measure:SUM(revenue)
+  FROM msp_inventory
+) measured
+LEFT JOIN msp_sales USING (yr, sku)
+GROUP BY yr ORDER BY yr NULLS LAST;
+----
+2022	3000	NULL	NULL
+2023	3000	3000	NULL
+2024	3005	3000	3000
+NULL	7	NULL	NULL
+
+# The same exception-safety gate applies to a shared current/prior bank.
+query III
+SELECT yr, measure_agg(total_amount),
+       measure_agg(total_amount AT (SET yr = yr - 1))
+FROM (
+  SELECT yr, k, id, MEASURE total_amount:SUM(amount)
+  FROM msp_cancel_facts
+) measured
+LEFT JOIN msp_cancel_bridge USING (yr, k)
+GROUP BY yr ORDER BY yr;
+----
+2022	0	NULL
+
+query II
+EXPLAIN SELECT yr, measure_agg(total_amount),
+       measure_agg(total_amount AT (SET yr = yr - 1))
+FROM (
+  SELECT yr, k, id, MEASURE total_amount:SUM(amount)
+  FROM msp_cancel_facts
+) measured
+LEFT JOIN msp_cancel_bridge USING (yr, k)
+GROUP BY yr;
+----
+physical_plan	<REGEX>:.*bool_or.*
+
+query II
+EXPLAIN SELECT yr,
+       measure_agg(revenue_measure),
+       measure_agg(revenue_measure AT (SET yr = yr - 1))
+FROM (
+  SELECT yr, sku, MEASURE revenue_measure:SUM(revenue)
+  FROM msp_inventory
+) measured
+LEFT JOIN msp_sales USING (yr, sku)
+GROUP BY yr;
+----
+physical_plan	<REGEX>:.*combine_aggr.*EXPORT_STATE.*
+
+statement ok
+SET disabled_optimizers='measure_state_pushdown';
+
+query III
+SELECT yr, measure_agg(revenue_measure),
+       measure_agg(revenue_measure AT (SET yr = yr - 1))
+FROM (
+  SELECT yr, sku, MEASURE revenue_measure:SUM(revenue)
+  FROM msp_inventory
+) measured
+LEFT JOIN msp_sales USING (yr, sku)
+GROUP BY yr ORDER BY yr NULLS LAST;
+----
+2022	3000	NULL
+2023	3000	3000
+2024	3005	3000
+NULL	7	NULL
+
+statement ok
+SET disabled_optimizers='';
+
+# RIGHT JOIN symmetry is safe when the measure producer is its retained child.
+query III
+SELECT yr, measure_agg(revenue_measure),
+       measure_agg(revenue_measure AT (SET yr = yr - 1))
+FROM msp_sales
+RIGHT JOIN (
+  SELECT yr, sku, MEASURE revenue_measure:SUM(revenue)
+  FROM msp_inventory
+) measured USING (yr, sku)
+GROUP BY yr ORDER BY yr NULLS LAST;
+----
+2022	3000	NULL
+2023	3000	3000
+2024	3005	3000
+NULL	7	NULL
+
+query II
+EXPLAIN SELECT yr, measure_agg(revenue_measure),
+       measure_agg(revenue_measure AT (SET yr = yr - 1))
+FROM msp_sales
+RIGHT JOIN (
+  SELECT yr, sku, MEASURE revenue_measure:SUM(revenue)
+  FROM msp_inventory
+) measured USING (yr, sku)
+GROUP BY yr;
+----
+physical_plan	<REGEX>:.*combine_aggr.*EXPORT_STATE.*
+
+# Invocation membership/definition filters have a different canonical bank
+# contract. Until that state membership is certified, matching fails closed.
+query II
+EXPLAIN SELECT yr, measure_agg(positive_revenue),
+       measure_agg(positive_revenue AT (SET yr = yr - 1))
+FROM (
+  SELECT yr, sku,
+         MEASURE positive_revenue:SUM(revenue) FILTER (WHERE revenue > 0)
+  FROM msp_inventory
+) measured
+LEFT JOIN msp_sales USING (yr, sku)
+GROUP BY yr;
+----
+physical_plan	<REGEX>:.*bool_or.*
+
+# A null-supplying producer cannot evaluate P before the join. SET widening
+# rejects this shape at the definition boundary before optimizer matching.
+statement error
+EXPLAIN SELECT yr, measure_agg(revenue_measure),
+       measure_agg(revenue_measure AT (SET yr = yr - 1))
+FROM (
+  SELECT yr, sku, MEASURE revenue_measure:SUM(revenue)
+  FROM msp_inventory
+) measured
+RIGHT JOIN msp_sales USING (yr, sku)
+GROUP BY yr;
+----

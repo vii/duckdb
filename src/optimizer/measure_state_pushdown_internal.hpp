@@ -12,6 +12,8 @@
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
 
 namespace duckdb {
 
@@ -81,6 +83,33 @@ public:
 	vector<MeasureStateAtomCandidate> atoms;
 };
 
+struct ContextBranchProof {
+	ContextBranchProof(LogicalAggregate &aggregate, LogicalCTERef &reference, vector<idx_t> state_slots);
+
+	reference<LogicalAggregate> aggregate;
+	reference<LogicalCTERef> cte_ref;
+	vector<idx_t> state_slots;
+};
+
+class ContextMeasureStateProof : public CanonicalDedupProof {
+public:
+	ContextMeasureStateProof(LogicalMaterializedCTE &cte, LogicalOperator &definition_root,
+	                         LogicalOperator &consumer_root, CanonicalDedupProof dedup,
+	                         vector<ContextBranchProof> branches, vector<MeasureStateAtomCandidate> atoms);
+	ContextMeasureStateProof(ContextMeasureStateProof &&) noexcept = default;
+	ContextMeasureStateProof &operator=(ContextMeasureStateProof &&) = delete;
+	ContextMeasureStateProof(const ContextMeasureStateProof &) = delete;
+	ContextMeasureStateProof &operator=(const ContextMeasureStateProof &) = delete;
+
+	bool Matches(const LogicalOperator &candidate) const;
+
+	reference<LogicalMaterializedCTE> cte;
+	reference<LogicalOperator> definition_root;
+	reference<LogicalOperator> consumer_root;
+	vector<ContextBranchProof> branches;
+	vector<MeasureStateAtomCandidate> atoms;
+};
+
 enum class MeasureStateDecisionReason : uint8_t {
 	REWRITE,
 	UNKNOWN_CARDINALITY,
@@ -117,12 +146,16 @@ BindingSide GetBindingSide(LogicalComparisonJoin &join, const ColumnBinding &bin
 idx_t SideIndex(BindingSide side);
 
 unique_ptr<MeasureStateProof> TryProve(Optimizer &optimizer, LogicalOperator &candidate);
+unique_ptr<ContextMeasureStateProof> TryProveContext(Optimizer &optimizer, LogicalOperator &candidate);
 
 unique_ptr<CertifiedMeasureState> TryCertify(Optimizer &optimizer, const CanonicalDedupProof &proof,
-                                             const vector<MeasureStateAtomCandidate> &atoms);
+                                             const vector<MeasureStateAtomCandidate> &atoms,
+                                             bool retained_context_states);
 
 MeasureStatePushdownResult BuildDirect(Optimizer &optimizer, unique_ptr<LogicalOperator> candidate,
                                        unique_ptr<MeasureStateProof> proof, CertifiedMeasureState certified);
+MeasureStatePushdownResult BuildContext(Optimizer &optimizer, unique_ptr<LogicalOperator> candidate,
+                                        unique_ptr<ContextMeasureStateProof> proof, CertifiedMeasureState certified);
 MeasureStatePushdownResult TryOptimizeCandidate(Optimizer &optimizer, unique_ptr<LogicalOperator> candidate);
 
 } // namespace measure_state

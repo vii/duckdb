@@ -8,11 +8,15 @@
 #include "measure_state_pushdown_internal.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
+#include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
 namespace duckdb {
@@ -130,6 +134,9 @@ public:
 	TableIndex MergeAggregateIndex() const {
 		return merge_aggregate_index;
 	}
+	idx_t MergeGroupCount() const {
+		return merge->groups.size();
+	}
 	const vector<unique_ptr<Expression>> &MergeGroups() const {
 		return merge->groups;
 	}
@@ -178,6 +185,33 @@ private:
 	TableIndex merge_group_index;
 	TableIndex merge_aggregate_index;
 	MeasureStateEstimate estimate;
+};
+
+struct BuiltContextBranch {
+	BuiltContextBranch(TableIndex original_group_index_p, TableIndex original_aggregate_index_p,
+	                   TableIndex original_reference_index_p, unique_ptr<LogicalOperator> plan_p,
+	                   LogicalColumnFlow::BindingMap replacements_p)
+	    : original_group_index(original_group_index_p), original_aggregate_index(original_aggregate_index_p),
+	      original_reference_index(original_reference_index_p), plan(std::move(plan_p)),
+	      replacements(std::move(replacements_p)) {
+	}
+
+	bool Matches(const LogicalOperator &op) const {
+		if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op.children.size() != 1 ||
+		    op.children[0]->type != LogicalOperatorType::LOGICAL_CTE_REF) {
+			return false;
+		}
+		auto &aggregate = op.Cast<LogicalAggregate>();
+		auto &reference = op.children[0]->Cast<LogicalCTERef>();
+		return aggregate.group_index == original_group_index && aggregate.aggregate_index == original_aggregate_index &&
+		       reference.table_index == original_reference_index;
+	}
+
+	TableIndex original_group_index;
+	TableIndex original_aggregate_index;
+	TableIndex original_reference_index;
+	unique_ptr<LogicalOperator> plan;
+	LogicalColumnFlow::BindingMap replacements;
 };
 
 } // namespace
@@ -252,17 +286,281 @@ MeasureStatePushdownResult BuildDirect(Optimizer &optimizer, unique_ptr<LogicalO
 	return result;
 }
 
+namespace {
+
+BuiltContextBranch BuildContextBranch(Optimizer &optimizer, const ContextMeasureStateProof &proof,
+                                      const ContextBranchProof &branch, const StagedMeasureStateBank &state_bank,
+                                      const vector<LogicalType> &cte_types, const vector<Identifier> &cte_names,
+                                      const MeasureStateEstimate &estimate) {
+	auto &original = branch.aggregate.get();
+	auto reference =
+	    make_uniq<LogicalCTERef>(branch.cte_ref.get().table_index, proof.cte.get().table_index, cte_types, cte_names);
+	reference->SetEstimatedCardinality(estimate.pushed_join_rows);
+	auto upper_group_index = optimizer.binder.GenerateTableIndex();
+	auto upper_aggregate_index = optimizer.binder.GenerateTableIndex();
+	auto final_index = optimizer.binder.GenerateTableIndex();
+
+	vector<unique_ptr<Expression>> upper_groups;
+	vector<unique_ptr<Expression>> final_expressions;
+	for (idx_t i = 0; i < original.groups.size(); i++) {
+		auto &type = cte_types[i];
+		upper_groups.push_back(
+		    make_uniq<BoundColumnRefExpression>(type, ColumnBinding(reference->table_index, ProjectionIndex(i))));
+		final_expressions.push_back(
+		    make_uniq<BoundColumnRefExpression>(type, ColumnBinding(upper_group_index, ProjectionIndex(i))));
+	}
+	vector<unique_ptr<Expression>> upper_states;
+	vector<unique_ptr<Expression>> final_values;
+	for (idx_t i = 0; i < original.expressions.size(); i++) {
+		auto state_slot = branch.state_slots[i];
+		auto &state_type = state_bank.StateTypes()[state_slot];
+		auto state_column = state_bank.MergeGroupCount() + state_slot;
+		auto combined = AggregateStatePipeline::BindCombine(
+		    optimizer.context, make_uniq<BoundColumnRefExpression>(
+		                           state_type, ColumnBinding(reference->table_index, ProjectionIndex(state_column))));
+		if (combined->GetReturnType() != state_type) {
+			throw InternalException("Context measure combine changed its certified state type");
+		}
+		upper_states.push_back(std::move(combined));
+		auto finalized = AggregateStatePipeline::BindFinalize(
+		    optimizer.context,
+		    make_uniq<BoundColumnRefExpression>(state_type, ColumnBinding(upper_aggregate_index, ProjectionIndex(i))));
+		if (finalized->GetReturnType() != original.expressions[i]->GetReturnType()) {
+			throw InternalException("Context measure finalize changed its certified result type");
+		}
+		final_values.push_back(std::move(finalized));
+	}
+	for (auto &value : final_values) {
+		final_expressions.push_back(std::move(value));
+	}
+
+	LogicalColumnFlow::BindingMap replacements;
+	for (idx_t i = 0; i < original.groups.size(); i++) {
+		replacements[original.group_index][ProjectionIndex(i)] = ColumnBinding(final_index, ProjectionIndex(i));
+	}
+	for (idx_t i = 0; i < original.expressions.size(); i++) {
+		replacements[original.aggregate_index][ProjectionIndex(i)] =
+		    ColumnBinding(final_index, ProjectionIndex(original.groups.size() + i));
+	}
+
+	auto upper = make_uniq<LogicalAggregate>(upper_group_index, upper_aggregate_index, std::move(upper_states));
+	upper->groups = std::move(upper_groups);
+	upper->children.push_back(std::move(reference));
+	upper->SetEstimatedCardinality(estimate.report_groups);
+	auto final = make_uniq<LogicalProjection>(final_index, std::move(final_expressions));
+	final->children.push_back(std::move(upper));
+	final->SetEstimatedCardinality(estimate.report_groups);
+	return BuiltContextBranch(original.group_index, original.aggregate_index, branch.cte_ref.get().table_index,
+	                          std::move(final), std::move(replacements));
+}
+
+bool MergeContextReplacements(const vector<BuiltContextBranch> &branches, LogicalColumnFlow::BindingMap &result) {
+	for (auto &branch : branches) {
+		for (auto &table : branch.replacements) {
+			for (auto &column : table.second) {
+				auto &target = result[table.first][column.first];
+				if (target.table_index.IsValid() && target != column.second) {
+					return false;
+				}
+				target = column.second;
+			}
+		}
+	}
+	return true;
+}
+
+//! Rewrites a detached copy of the canonical context consumer. Projection maps
+//! are repaired against the complete, pre-certified binding replacement map;
+//! any unsupported shape abandons the detached copy without touching the plan.
+class ContextConsumerRewriter : public LogicalOperatorVisitor {
+public:
+	ContextConsumerRewriter(vector<BuiltContextBranch> &branches_p, const LogicalColumnFlow::BindingMap &replacements_p)
+	    : branches(branches_p), replacements(replacements_p) {
+	}
+
+	void VisitOperator(unique_ptr<LogicalOperator> &op) override {
+		for (auto &branch : branches) {
+			if (!branch.Matches(*op)) {
+				continue;
+			}
+			op = std::move(branch.plan);
+			rewrite_count++;
+			return;
+		}
+		auto before = rewrite_count;
+		if (!op->HasProjectionMap()) {
+			LogicalOperatorVisitor::VisitOperator(op);
+		} else {
+			switch (op->type) {
+			case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
+				auto &join = op->Cast<LogicalComparisonJoin>();
+				VisitProjectionMappedChild(op->children[0], join.left_projection_map);
+				VisitProjectionMappedChild(op->children[1], join.right_projection_map);
+				break;
+			}
+			case LogicalOperatorType::LOGICAL_FILTER: {
+				auto &filter = op->Cast<LogicalFilter>();
+				VisitProjectionMappedChild(op->children[0], filter.projection_map);
+				break;
+			}
+			case LogicalOperatorType::LOGICAL_ORDER_BY: {
+				auto &order = op->Cast<LogicalOrder>();
+				VisitProjectionMappedChild(op->children[0], order.projection_map);
+				break;
+			}
+			default:
+				valid = false;
+				return;
+			}
+			VisitOperatorExpressions(*op);
+		}
+		if (before != rewrite_count) {
+			op->types.clear();
+			op->has_estimated_cardinality = false;
+		}
+	}
+
+	idx_t RewriteCount() const {
+		return rewrite_count;
+	}
+
+	bool IsValid() const {
+		return valid;
+	}
+
+	void VisitProjectionMappedChild(unique_ptr<LogicalOperator> &child, vector<ProjectionIndex> &projection_map) {
+		auto bindings_before = child->GetColumnBindings();
+		for (auto index : projection_map) {
+			if (index >= bindings_before.size()) {
+				valid = false;
+				return;
+			}
+		}
+		VisitOperator(child);
+		if (!valid) {
+			return;
+		}
+		auto bindings_after = child->GetColumnBindings();
+		vector<ProjectionIndex> repaired;
+		repaired.reserve(projection_map.size());
+		for (auto index : projection_map) {
+			auto desired = LogicalColumnFlow::RemapBinding(bindings_before[index.GetIndex()], replacements);
+			idx_t replacement_index;
+			for (replacement_index = 0; replacement_index < bindings_after.size(); replacement_index++) {
+				if (bindings_after[replacement_index] == desired) {
+					break;
+				}
+			}
+			if (replacement_index == bindings_after.size()) {
+				valid = false;
+				return;
+			}
+			repaired.emplace_back(replacement_index);
+		}
+		projection_map = std::move(repaired);
+	}
+
+private:
+	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expression,
+	                                    unique_ptr<Expression> *expression_ptr) override {
+		expression.BindingMutable() = LogicalColumnFlow::RemapBinding(expression.Binding(), replacements);
+		return nullptr;
+	}
+
+private:
+	vector<BuiltContextBranch> &branches;
+	const LogicalColumnFlow::BindingMap &replacements;
+	idx_t rewrite_count = 0;
+	bool valid = true;
+};
+
+} // namespace
+
+MeasureStatePushdownResult BuildContext(Optimizer &optimizer, unique_ptr<LogicalOperator> candidate,
+                                        unique_ptr<ContextMeasureStateProof> proof, CertifiedMeasureState certified) {
+	MeasureStatePushdownResult fallback;
+	fallback.plan = std::move(candidate);
+	if (!proof || !proof->Matches(*fallback.plan)) {
+		throw InternalException("Context measure state proof does not match its owned canonical CTE");
+	}
+	auto state_bank = StagedMeasureStateBank::Build(optimizer, *proof, certified.atoms, certified.estimate);
+	vector<LogicalType> cte_types;
+	vector<Identifier> cte_names;
+	for (idx_t i = 0; i < state_bank->MergeGroups().size(); i++) {
+		cte_types.push_back(state_bank->MergeGroups()[i]->GetReturnType());
+		cte_names.emplace_back(StringUtil::Format("measure_state_g_%llu", i));
+	}
+	for (idx_t i = 0; i < state_bank->StateTypes().size(); i++) {
+		cte_types.push_back(state_bank->StateTypes()[i]);
+		cte_names.emplace_back(StringUtil::Format("measure_state_s_%llu", i));
+	}
+
+	vector<BuiltContextBranch> built_branches;
+	built_branches.reserve(proof->branches.size());
+	for (auto &branch : proof->branches) {
+		built_branches.push_back(
+		    BuildContextBranch(optimizer, *proof, branch, *state_bank, cte_types, cte_names, certified.estimate));
+	}
+	LogicalColumnFlow::BindingMap replacements;
+	if (!MergeContextReplacements(built_branches, replacements)) {
+		return fallback;
+	}
+
+	// Copy and fully validate the consumer before ownership of D or either CTE
+	// child changes. The copied operators deliberately retain their bindings so
+	// the certified branch signatures and replacement map remain exact.
+	auto consumer = fallback.plan->children[1]->Copy(optimizer.context);
+	ContextConsumerRewriter rewriter(built_branches, replacements);
+	rewriter.VisitOperator(consumer);
+	if (!rewriter.IsValid() || rewriter.RewriteCount() != built_branches.size()) {
+		return fallback;
+	}
+	consumer->ResolveOperatorTypes();
+
+	// Commit is now a no-fail move-only sequence. Every expression, projection
+	// map, output type and branch replacement was checked on detached nodes.
+	auto &cte = proof->cte.get();
+	auto candidate_plan = std::move(fallback.plan);
+	auto definition_owner = std::move(candidate_plan->children[0]);
+	while (definition_owner.get() != &proof->dedup.get()) {
+		D_ASSERT(definition_owner->type == LogicalOperatorType::LOGICAL_PROJECTION &&
+		         definition_owner->children.size() == 1);
+		definition_owner = std::move(definition_owner->children[0]);
+	}
+	auto state_definition = std::move(*state_bank).Finish(std::move(definition_owner));
+	state_definition->ResolveOperatorTypes();
+	D_ASSERT(rewriter.RewriteCount() == built_branches.size());
+	cte.column_count = cte_types.size();
+	cte.children[0] = std::move(state_definition);
+	cte.children[1] = std::move(consumer);
+	cte.types = cte.children[1]->types;
+	cte.SetEstimatedCardinality(certified.estimate.report_groups);
+	D_ASSERT(cte.types.size() == cte.GetColumnBindings().size());
+
+	MeasureStatePushdownResult result;
+	result.plan = std::move(candidate_plan);
+	result.rewritten = true;
+	return result;
+}
+
 MeasureStatePushdownResult TryOptimizeCandidate(Optimizer &optimizer, unique_ptr<LogicalOperator> candidate) {
 	MeasureStatePushdownResult result;
 	result.plan = std::move(candidate);
 	if (!result.plan) {
 		return result;
 	}
+	auto context_proof = TryProveContext(optimizer, *result.plan);
+	if (context_proof) {
+		auto certified = TryCertify(optimizer, *context_proof, context_proof->atoms, true);
+		if (certified) {
+			return BuildContext(optimizer, std::move(result.plan), std::move(context_proof), std::move(*certified));
+		}
+	}
 	auto proof = TryProve(optimizer, *result.plan);
 	if (!proof) {
 		return result;
 	}
-	auto certified = TryCertify(optimizer, *proof, proof->atoms);
+	auto certified = TryCertify(optimizer, *proof, proof->atoms, false);
 	if (!certified) {
 		return result;
 	}

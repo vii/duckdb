@@ -183,9 +183,20 @@ private:
 	static constexpr double MINIMUM_JOIN_RETENTION = 0.7;
 };
 
+bool HasStatePipelineCapability(const BoundAggregateExpression &aggregate) {
+	auto &function = aggregate.Function();
+	return function.HasStateCombineCallback() && !function.HasStateDestructorCallback() &&
+	       function.HasStateSizeCallback() && function.HasStateFinalizeCallback() &&
+	       function.HasGetStateTypeCallback() &&
+	       function.HasExportAggregateStateCallback() == function.HasImportAggregateStateCallback();
+}
+
 bool PrepareStateAtoms(const vector<MeasureStateAtomCandidate> &atoms, vector<CertifiedStateAtom> &result) {
 	result.reserve(atoms.size());
 	for (auto &atom : atoms) {
+		if (!HasStatePipelineCapability(*atom.aggregate)) {
+			return false;
+		}
 		auto pipeline = AggregateStatePipeline::Build(*atom.aggregate);
 		if (!pipeline.HasAggregateState()) {
 			return false;
@@ -196,7 +207,7 @@ bool PrepareStateAtoms(const vector<MeasureStateAtomCandidate> &atoms, vector<Ce
 }
 
 bool FitsMemoryBudget(Optimizer &optimizer, const MeasureStateEstimate &estimate,
-                      const vector<CertifiedStateAtom> &atoms) {
+                      const vector<CertifiedStateAtom> &atoms, idx_t retained_state_rows) {
 	idx_t state_bytes = 0;
 	for (auto &atom : atoms) {
 		if (atom.pipeline.StateSize() == 0 ||
@@ -219,7 +230,12 @@ bool FitsMemoryBudget(Optimizer &optimizer, const MeasureStateEstimate &estimate
 	if (estimate.producer_groups > group_budget) {
 		return false;
 	}
-	return estimate.pushed_join_rows <= group_budget - estimate.producer_groups;
+	group_budget -= estimate.producer_groups;
+	if (estimate.pushed_join_rows > group_budget) {
+		return false;
+	}
+	group_budget -= estimate.pushed_join_rows;
+	return retained_state_rows <= group_budget;
 }
 
 } // namespace
@@ -229,7 +245,8 @@ bool MeasureStateDecision::ShouldRewrite() const {
 }
 
 unique_ptr<CertifiedMeasureState> TryCertify(Optimizer &optimizer, const CanonicalDedupProof &proof,
-                                             const vector<MeasureStateAtomCandidate> &atoms) {
+                                             const vector<MeasureStateAtomCandidate> &atoms,
+                                             bool retained_context_states) {
 	auto decision = MeasureStateCostModel::Evaluate(optimizer, proof);
 	if (!decision.ShouldRewrite()) {
 		return nullptr;
@@ -238,7 +255,8 @@ unique_ptr<CertifiedMeasureState> TryCertify(Optimizer &optimizer, const Canonic
 	if (!PrepareStateAtoms(atoms, certified_atoms)) {
 		return nullptr;
 	}
-	if (!FitsMemoryBudget(optimizer, decision.estimate, certified_atoms)) {
+	auto retained_rows = retained_context_states ? decision.estimate.pushed_join_rows : 0;
+	if (!FitsMemoryBudget(optimizer, decision.estimate, certified_atoms, retained_rows)) {
 		return nullptr;
 	}
 	auto result = make_uniq<CertifiedMeasureState>();
