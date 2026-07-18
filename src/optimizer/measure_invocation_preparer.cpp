@@ -272,8 +272,8 @@ idx_t FindPreparedBank(const vector<PreparedMeasureBank> &banks, const LogicalPr
 
 bool FindProducer(const MeasureAggregateCall &call, LogicalOperator &input,
                   optional_ptr<LogicalProjection> &definition_projection, optional_ptr<LogicalGet> &source_scan,
-	              optional<DeclaredScanIdentity> &declared_identity,
-                  vector<ColumnBinding> &definition_sources, string &error, ClientContext &context) {
+                  optional<DeclaredScanIdentity> &declared_identity, vector<ColumnBinding> &definition_sources,
+                  string &error, ClientContext &context) {
 	ColumnBinding input_binding;
 	if (!call.GetInputBinding(input_binding)) {
 		error = "MEASURE_AGG currently requires a direct measure-column argument";

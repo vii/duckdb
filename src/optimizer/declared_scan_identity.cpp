@@ -117,8 +117,7 @@ bool DeclaredScanIdentity::HasSameDeclaration(const DeclaredScanIdentity &other)
 
 bool DeclaredScanIdentity::MatchesScan(const LogicalGet &get) const {
 	if (scan.get() != &get || !Validate(column_ids, columns) || !get.function.get_row_id_columns ||
-	    !get.children.empty() ||
-	    !get.projected_input.empty()) {
+	    !get.children.empty() || !get.projected_input.empty()) {
 		return false;
 	}
 	for (idx_t i = 0; i < column_ids.size(); i++) {

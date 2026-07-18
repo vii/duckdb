@@ -28,7 +28,7 @@ BindResult ExpressionBinder::BindExpression(MeasureDefinitionExpression &expr, i
 	}
 	auto definition_key = expr.DefinitionKey().BindNewInstance();
 	auto measure_type = LogicalType::MEASURE_TYPE(result.expression->GetReturnType(), measure_name,
-	                                             result.expression->Copy(), definition_key);
+	                                              result.expression->Copy(), definition_key);
 	return BindResult(make_uniq<BoundConstantExpression>(Value(measure_type)));
 }
 

@@ -28,8 +28,7 @@ enum class ColumnFlowFanoutPolicy : uint8_t {
 class ColumnFlowOperatorPolicy {
 public:
 	ColumnFlowOperatorPolicy() = default;
-	ColumnFlowOperatorPolicy(ColumnFlowChildBindingFlow child_binding_flow,
-	                         bool hidden_binding_safe = false,
+	ColumnFlowOperatorPolicy(ColumnFlowChildBindingFlow child_binding_flow, bool hidden_binding_safe = false,
 	                         ColumnFlowFanoutPolicy fanout = ColumnFlowFanoutPolicy::CONSERVATIVE)
 	    : child_binding_flow(child_binding_flow), fanout(fanout), hidden_binding_safe(hidden_binding_safe) {
 	}

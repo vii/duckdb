@@ -12,10 +12,9 @@ namespace duckdb {
 
 namespace {
 
-ColumnFlowOperatorPolicy ColumnFlowMakeOperatorPolicy(ColumnFlowChildBindingFlow child_binding_flow,
-                                                      bool hidden_binding_safe = false,
-                                                      ColumnFlowFanoutPolicy fanout =
-                                                          ColumnFlowFanoutPolicy::CONSERVATIVE) {
+ColumnFlowOperatorPolicy
+ColumnFlowMakeOperatorPolicy(ColumnFlowChildBindingFlow child_binding_flow, bool hidden_binding_safe = false,
+                             ColumnFlowFanoutPolicy fanout = ColumnFlowFanoutPolicy::CONSERVATIVE) {
 	return ColumnFlowOperatorPolicy(child_binding_flow, hidden_binding_safe, fanout);
 }
 

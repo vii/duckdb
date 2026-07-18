@@ -61,8 +61,8 @@ void ColumnFlowCollectExpressionBindings(const Expression &expr, vector<ColumnBi
 		result.push_back(binding);
 		return;
 	}
-	ExpressionIterator::EnumerateChildren(const_cast<Expression &>(expr),
-	                                      [&](Expression &child) { ColumnFlowCollectExpressionBindings(child, result); });
+	ExpressionIterator::EnumerateChildren(
+	    const_cast<Expression &>(expr), [&](Expression &child) { ColumnFlowCollectExpressionBindings(child, result); });
 }
 
 bool ColumnFlowOperatorReferencesBinding(LogicalOperator &op, const ColumnBinding &binding) {
@@ -330,7 +330,7 @@ void LogicalColumnFlow::CollectExpressionBindings(const Expression &expr, vector
 }
 
 void LogicalColumnFlow::CollectExpressionBindingInfos(const Expression &expr,
-	                                                   vector<LogicalColumnFlowBinding> &result) {
+                                                      vector<LogicalColumnFlowBinding> &result) {
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 		auto &col_ref = expr.Cast<BoundColumnRefExpression>();
 		auto name = col_ref.GetName().GetIdentifierName();
@@ -354,7 +354,7 @@ void LogicalColumnFlow::AppendUniqueBindings(vector<ColumnBinding> &target, cons
 }
 
 const LogicalColumnFlowBinding *LogicalColumnFlow::FindBindingInfo(const vector<LogicalColumnFlowBinding> &infos,
-	                                                               const ColumnBinding &binding) {
+                                                                   const ColumnBinding &binding) {
 	for (auto &info : infos) {
 		if (info.Matches(binding)) {
 			return &info;
@@ -373,7 +373,7 @@ void LogicalColumnFlow::RemapExpressionBindings(Expression &expr, const BindingM
 }
 
 unique_ptr<Expression> LogicalColumnFlow::CopyWithRemappedBindings(const Expression &expr,
-	                                                               const BindingMap &binding_map) {
+                                                                   const BindingMap &binding_map) {
 	auto copy = expr.Copy();
 	RemapExpressionBindings(*copy, binding_map);
 	return copy;
@@ -397,7 +397,7 @@ void LogicalColumnFlow::RemapCollectedBindings(vector<ColumnBinding> &bindings, 
 }
 
 void LogicalColumnFlow::RemapOperatorExpressionsAbove(LogicalOperator &op, LogicalOperator &stop,
-	                                                   const BindingMap &binding_map) {
+                                                      const BindingMap &binding_map) {
 	if (&op == &stop) {
 		return;
 	}
@@ -507,8 +507,7 @@ void LogicalColumnFlow::ResolveExpressionBindings(unique_ptr<Expression> &expr, 
 	                                      [&](unique_ptr<Expression> &child) { ResolveExpressionBindings(child, op); });
 }
 
-bool LogicalColumnFlow::TraceBindingLineage(LogicalOperator &op, const ColumnBinding &binding,
-	                                         ColumnBinding &source) {
+bool LogicalColumnFlow::TraceBindingLineage(LogicalOperator &op, const ColumnBinding &binding, ColumnBinding &source) {
 	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 		auto &projection = op.Cast<LogicalProjection>();
 		if (binding.table_index == projection.table_index) {
@@ -552,7 +551,7 @@ bool LogicalColumnFlow::TraceBindingLineage(LogicalOperator &op, const ColumnBin
 }
 
 bool LogicalColumnFlow::ExpressionCopiesBinding(LogicalOperator &op, const Expression &expr,
-	                                             const ColumnBinding &source, idx_t depth) {
+                                                const ColumnBinding &source, idx_t depth) {
 	if (depth > 16) {
 		return false;
 	}
@@ -584,14 +583,14 @@ string LogicalColumnFlow::FormatHiddenBindingBarrierError(const string &hidden_b
 }
 
 string LogicalColumnFlow::FormatHiddenBindingExposeError(const string &hidden_bindings, LogicalOperatorType type,
-	                                                       const string &action) {
+                                                         const string &action) {
 	return StringUtil::Format("Could not expose %s through logical operator %s %s. This operator has not been "
 	                          "classified as safe for hidden binding propagation.",
 	                          hidden_bindings, LogicalOperatorToString(type), action);
 }
 
-string LogicalColumnFlow::FormatHiddenBindingPropagationError(const string &hidden_bindings,
-	                                                            LogicalOperatorType type, const string &action) {
+string LogicalColumnFlow::FormatHiddenBindingPropagationError(const string &hidden_bindings, LogicalOperatorType type,
+                                                              const string &action) {
 	return StringUtil::Format("Could not propagate %s through logical operator %s %s. This operator outputs child "
 	                          "columns but is not classified as safe for hidden binding propagation.",
 	                          hidden_bindings, LogicalOperatorToString(type), action);

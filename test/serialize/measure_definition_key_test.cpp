@@ -41,8 +41,7 @@ TEST_CASE("Measure definition keys distinguish lineage and bound instances", "[s
 	REQUIRE(copied_instance == first_instance);
 	REQUIRE(copied_instance.SameInstance(first_instance));
 	REQUIRE(copied_instance.Hash() == first_instance.Hash());
-	REQUIRE(std::hash<MeasureDefinitionKey> {}(copied_instance) ==
-	        std::hash<MeasureDefinitionKey> {}(first_instance));
+	REQUIRE(std::hash<MeasureDefinitionKey> {}(copied_instance) == std::hash<MeasureDefinitionKey> {}(first_instance));
 
 	auto forked_instance = first_instance.ForkInstance();
 	REQUIRE(forked_instance.SameLineage(first_instance));

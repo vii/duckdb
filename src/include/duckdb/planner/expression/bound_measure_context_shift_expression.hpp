@@ -39,8 +39,7 @@ public:
 	static constexpr const ExpressionClass TYPE = ExpressionClass::BOUND_MEASURE_CONTEXT_SHIFT;
 
 public:
-	BoundMeasureContextShiftExpression(unique_ptr<Expression> child,
-	                                   vector<BoundMeasureContextModifier> modifiers);
+	BoundMeasureContextShiftExpression(unique_ptr<Expression> child, vector<BoundMeasureContextModifier> modifiers);
 
 	const Expression &Child() const {
 		return *child;

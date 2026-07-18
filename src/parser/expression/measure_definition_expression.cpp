@@ -19,8 +19,8 @@ void MeasureDefinitionExpression::ForkLineagesInExpression(ParsedExpression &exp
 	if (expression.GetExpressionClass() == ExpressionClass::MEASURE_DEFINITION) {
 		expression.Cast<MeasureDefinitionExpression>().ForkDefinitionLineage();
 	}
-	ParsedExpressionIterator::EnumerateChildren(
-	    expression, [&](ParsedExpression &child) { ForkLineagesInExpression(child); });
+	ParsedExpressionIterator::EnumerateChildren(expression,
+	                                            [&](ParsedExpression &child) { ForkLineagesInExpression(child); });
 }
 
 } // namespace duckdb

@@ -114,9 +114,8 @@ private:
 	vector<ColumnVisibilityTypeSnapshot> type_snapshots;
 };
 
-void ColumnVisibilityAppendProjectionIndex(LogicalOperator &op, vector<ProjectionIndex> &projection_map,
-	                                       idx_t index, ColumnVisibilityUndoAction action,
-	                                       ColumnVisibilityUndoLog &undo) {
+void ColumnVisibilityAppendProjectionIndex(LogicalOperator &op, vector<ProjectionIndex> &projection_map, idx_t index,
+                                           ColumnVisibilityUndoAction action, ColumnVisibilityUndoLog &undo) {
 	for (auto &existing : projection_map) {
 		if (existing == ProjectionIndex(index)) {
 			return;
@@ -134,7 +133,7 @@ void ColumnVisibilityExposeGetColumn(LogicalGet &get, idx_t column_idx, ColumnVi
 }
 
 bool ColumnVisibilityEnsureChildBinding(LogicalOperator &op, idx_t child_idx, const ColumnBinding &child_binding,
-	                                    ColumnVisibilityUndoLog &undo) {
+                                        ColumnVisibilityUndoLog &undo) {
 	if (!op.HasProjectionMap()) {
 		return true;
 	}
@@ -252,7 +251,7 @@ bool PlanGetColumnVisibility(LogicalGet &get, const ColumnBinding &source, Colum
 }
 
 bool PlanProjectionColumnVisibility(LogicalProjection &projection, const ColumnBinding &source,
-	                                ColumnVisibilityPlan &plan) {
+                                    ColumnVisibilityPlan &plan) {
 	if (projection.children.size() != 1) {
 		return false;
 	}
@@ -307,7 +306,7 @@ bool PlanColumnVisibility(LogicalOperator &op, const ColumnBinding &source, Colu
 }
 
 void ApplyColumnVisibilityPlan(unique_ptr<LogicalOperator> &op, ColumnVisibilityPlan &plan,
-	                           ColumnVisibilityUndoLog &undo) {
+                               ColumnVisibilityUndoLog &undo) {
 	switch (plan.action) {
 	case ColumnVisibilityAction::EXISTING:
 		return;
@@ -324,10 +323,8 @@ void ApplyColumnVisibilityPlan(unique_ptr<LogicalOperator> &op, ColumnVisibility
 		D_ASSERT(plan.child && plan.child_idx == 0 && op->type == LogicalOperatorType::LOGICAL_PROJECTION);
 		ApplyColumnVisibilityPlan(op->children[0], *plan.child, undo);
 		auto &projection = op->Cast<LogicalProjection>();
-		undo.Record(projection, ColumnVisibilityUndoAction::PROJECTION_EXPRESSIONS,
-		            projection.expressions.size());
-		projection.expressions.push_back(
-		    make_uniq<BoundColumnRefExpression>(plan.type, plan.child->visible));
+		undo.Record(projection, ColumnVisibilityUndoAction::PROJECTION_EXPRESSIONS, projection.expressions.size());
+		projection.expressions.push_back(make_uniq<BoundColumnRefExpression>(plan.type, plan.child->visible));
 		return;
 	}
 	case ColumnVisibilityAction::PROPAGATE_CHILD:
@@ -344,7 +341,7 @@ void ApplyColumnVisibilityPlan(unique_ptr<LogicalOperator> &op, ColumnVisibility
 } // namespace
 
 bool LogicalColumnFlow::FindVisibleBindingForSource(LogicalOperator &op, const ColumnBinding &source,
-	                                                ColumnBinding &visible) {
+                                                    ColumnBinding &visible) {
 	op.ResolveOperatorTypes();
 	for (auto &binding : op.GetColumnBindings()) {
 		if (binding == source) {
@@ -360,8 +357,7 @@ bool LogicalColumnFlow::FindVisibleBindingForSource(LogicalOperator &op, const C
 	return false;
 }
 
-bool LogicalColumnFlow::FindHiddenBindingBarrier(LogicalOperator &op, const ColumnBinding &source,
-	                                             string &barrier) {
+bool LogicalColumnFlow::FindHiddenBindingBarrier(LogicalOperator &op, const ColumnBinding &source, string &barrier) {
 	op.ResolveOperatorTypes();
 	for (idx_t child_idx = 0; child_idx < op.children.size(); child_idx++) {
 		if (!ColumnVisibilitySubtreeReferencesBinding(*op.children[child_idx], source)) {
@@ -379,7 +375,7 @@ bool LogicalColumnFlow::FindHiddenBindingBarrier(LogicalOperator &op, const Colu
 }
 
 bool LogicalColumnFlow::MakeBindingVisible(unique_ptr<LogicalOperator> &op, const ColumnBinding &source,
-	                                       ColumnBinding &visible) {
+                                           ColumnBinding &visible) {
 	vector<ColumnBinding> visible_bindings;
 	if (!MakeBindingsVisible(op, {source}, visible_bindings)) {
 		visible = ColumnBinding();
@@ -390,9 +386,8 @@ bool LogicalColumnFlow::MakeBindingVisible(unique_ptr<LogicalOperator> &op, cons
 	return true;
 }
 
-bool LogicalColumnFlow::MakeBindingsVisible(unique_ptr<LogicalOperator> &op,
-	                                         const vector<ColumnBinding> &sources,
-	                                         vector<ColumnBinding> &visible) {
+bool LogicalColumnFlow::MakeBindingsVisible(unique_ptr<LogicalOperator> &op, const vector<ColumnBinding> &sources,
+                                            vector<ColumnBinding> &visible) {
 	auto requested_sources = sources;
 	visible.clear();
 	if (requested_sources.empty()) {

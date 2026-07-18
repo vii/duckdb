@@ -450,9 +450,8 @@ unique_ptr<MeasureStateProof> TryProve(Optimizer &optimizer, LogicalOperator &ca
 	return make_uniq<MeasureStateProof>(reporting, std::move(*bank), std::move(atoms));
 }
 
-bool CollectContextBranches(
-    LogicalOperator &op, TableIndex cte_index,
-    vector<pair<reference<LogicalAggregate>, reference<LogicalCTERef>>> &branches) {
+bool CollectContextBranches(LogicalOperator &op, TableIndex cte_index,
+                            vector<pair<reference<LogicalAggregate>, reference<LogicalCTERef>>> &branches) {
 	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op.children.size() == 1 &&
 	    op.children[0]->type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &reference = op.children[0]->Cast<LogicalCTERef>();
