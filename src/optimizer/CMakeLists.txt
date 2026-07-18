@@ -7,6 +7,13 @@ add_subdirectory(rule)
 add_subdirectory(statistics)
 
 add_library_unity(
+  duckdb_optimizer_measure_state
+  OBJECT
+  measure_state_pushdown_cost.cpp
+  measure_state_pushdown_plan.cpp
+  measure_state_pushdown_proof.cpp)
+
+add_library_unity(
   duckdb_optimizer
   OBJECT
   aggregate_function_rewriter.cpp
@@ -65,4 +72,5 @@ add_library_unity(
   remote_pushdown_optimizer.cpp)
 set(ALL_OBJECT_FILES
     ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_optimizer>
+    $<TARGET_OBJECTS:duckdb_optimizer_measure_state>
     PARENT_SCOPE)
