@@ -38,9 +38,9 @@ private:
 	                     const LogicalType &measure_type,
 	                     optional_ptr<const vector<BoundMeasureContextModifier>> context_modifiers);
 
-	const BoundAggregateExpression *aggregate;
-	const Expression *measure_argument;
-	const LogicalType *measure_type;
+	reference<const BoundAggregateExpression> aggregate;
+	reference<const Expression> measure_argument;
+	reference<const LogicalType> measure_type;
 	optional_ptr<const vector<BoundMeasureContextModifier>> context_modifiers;
 };
 

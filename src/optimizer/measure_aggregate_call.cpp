@@ -20,7 +20,7 @@ namespace duckdb {
 MeasureAggregateCall::MeasureAggregateCall(const BoundAggregateExpression &aggregate_p,
                                            const Expression &measure_argument_p, const LogicalType &measure_type_p,
                                            optional_ptr<const vector<BoundMeasureContextModifier>> context_modifiers_p)
-    : aggregate(&aggregate_p), measure_argument(&measure_argument_p), measure_type(&measure_type_p),
+    : aggregate(aggregate_p), measure_argument(measure_argument_p), measure_type(measure_type_p),
       context_modifiers(context_modifiers_p) {
 }
 
@@ -38,29 +38,29 @@ optional<MeasureAggregateCall> MeasureAggregateCall::TryGet(const Expression &ex
 		throw InternalException("Malformed planner-only MEASURE_AGG invocation");
 	}
 
-	const Expression *argument = aggregate.GetChildren()[0].get();
+	reference<const Expression> argument(*aggregate.GetChildren()[0]);
 	optional_ptr<const vector<BoundMeasureContextModifier>> modifiers;
-	if (argument->GetExpressionClass() == ExpressionClass::BOUND_MEASURE_CONTEXT_SHIFT) {
-		auto &shift = argument->Cast<BoundMeasureContextShiftExpression>();
-		argument = &shift.Child();
+	if (argument.get().GetExpressionClass() == ExpressionClass::BOUND_MEASURE_CONTEXT_SHIFT) {
+		auto &shift = argument.get().Cast<BoundMeasureContextShiftExpression>();
+		argument = shift.Child();
 		modifiers = &shift.Modifiers();
 	}
-	if (argument->GetReturnType().id() != LogicalTypeId::MEASURE_TYPE) {
+	if (argument.get().GetReturnType().id() != LogicalTypeId::MEASURE_TYPE) {
 		throw InternalException("Planner-only MEASURE_AGG lost its nominal measure argument");
 	}
-	return MeasureAggregateCall(aggregate, *argument, argument->GetReturnType(), modifiers);
+	return MeasureAggregateCall(aggregate, argument.get(), argument.get().GetReturnType(), modifiers);
 }
 
 const BoundAggregateExpression &MeasureAggregateCall::Aggregate() const {
-	return *aggregate;
+	return aggregate.get();
 }
 
 const LogicalType &MeasureAggregateCall::MeasureType() const {
-	return *measure_type;
+	return measure_type.get();
 }
 
 const Expression &MeasureAggregateCall::Definition() const {
-	return *MeasureTypeInfo::BoundMeasureExpression(*measure_type);
+	return *MeasureTypeInfo::BoundMeasureExpression(measure_type.get());
 }
 
 const vector<BoundMeasureContextModifier> &MeasureAggregateCall::ContextModifiers() const {
@@ -69,14 +69,14 @@ const vector<BoundMeasureContextModifier> &MeasureAggregateCall::ContextModifier
 }
 
 optional_ptr<const Expression> MeasureAggregateCall::Filter() const {
-	return aggregate->GetFilter().get();
+	return aggregate.get().GetFilter().get();
 }
 
 bool MeasureAggregateCall::GetInputBinding(ColumnBinding &binding) const {
-	if (measure_argument->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+	if (measure_argument.get().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 		return false;
 	}
-	binding = measure_argument->Cast<BoundColumnRefExpression>().Binding();
+	binding = measure_argument.get().Cast<BoundColumnRefExpression>().Binding();
 	return true;
 }
 

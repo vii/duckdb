@@ -115,19 +115,19 @@ bool ContainsUnsupportedImplicitOrder(const Expression &expression) {
 }
 
 struct NominalMeasureStripPlan {
-	vector<unique_ptr<Expression> *> slots;
+	vector<reference<unique_ptr<Expression>>> slots;
 	vector<unique_ptr<Expression>> replacements;
-	vector<LogicalOperator *> operators;
+	vector<reference<LogicalOperator>> operators;
 
 	void Collect(LogicalOperator &op) {
-		operators.push_back(&op);
+		operators.push_back(op);
 		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 			auto &projection = op.Cast<LogicalProjection>();
 			for (auto &expression : projection.expressions) {
 				if (expression->GetReturnType().id() != LogicalTypeId::MEASURE_TYPE) {
 					continue;
 				}
-				slots.push_back(&expression);
+				slots.push_back(expression);
 				replacements.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
 			}
 		}
@@ -139,10 +139,10 @@ struct NominalMeasureStripPlan {
 	void Apply() {
 		D_ASSERT(slots.size() == replacements.size());
 		for (idx_t i = 0; i < slots.size(); i++) {
-			*slots[i] = std::move(replacements[i]);
+			slots[i].get() = std::move(replacements[i]);
 		}
 		for (auto op : operators) {
-			op->types.clear();
+			op.get().types.clear();
 		}
 	}
 };
@@ -386,8 +386,8 @@ private:
 	      consumer(std::move(consumer_p)), cte_index(cte_index_p), replacements(std::move(replacements_p)) {
 	}
 
-	//! These nodes remain separately owned until preparation commits. Finish is
-	//! deliberately a no-fail sequence of moves and child attachment.
+	//! These nodes remain separately owned until preparation commits. After
+	//! Finish starts, ownership moves forward without a recoverable fallback.
 	DeduplicationPlan dedup;
 	unique_ptr<LogicalAggregate> aggregate;
 	unique_ptr<LogicalProjection> output;

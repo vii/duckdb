@@ -43,7 +43,7 @@ bool DeclaredScanIdentityCanExposePath(LogicalOperator &op, const LogicalGet &ge
 
 DeclaredScanIdentity::DeclaredScanIdentity(const LogicalGet &scan, vector<column_t> column_ids,
                                            vector<TableColumn> columns)
-    : scan(&scan), column_ids(std::move(column_ids)), columns(std::move(columns)) {
+    : scan(scan), column_ids(std::move(column_ids)), columns(std::move(columns)) {
 }
 
 DeclaredScanIdentity::DeclaredScanIdentity(DeclaredScanIdentity &&other) noexcept
@@ -116,7 +116,8 @@ bool DeclaredScanIdentity::HasSameDeclaration(const DeclaredScanIdentity &other)
 }
 
 bool DeclaredScanIdentity::MatchesScan(const LogicalGet &get) const {
-	if (scan != &get || !Validate(column_ids, columns) || !get.function.get_row_id_columns || !get.children.empty() ||
+	if (scan.get() != &get || !Validate(column_ids, columns) || !get.function.get_row_id_columns ||
+	    !get.children.empty() ||
 	    !get.projected_input.empty()) {
 		return false;
 	}

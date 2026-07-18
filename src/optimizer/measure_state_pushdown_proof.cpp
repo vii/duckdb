@@ -450,15 +450,16 @@ unique_ptr<MeasureStateProof> TryProve(Optimizer &optimizer, LogicalOperator &ca
 	return make_uniq<MeasureStateProof>(reporting, std::move(*bank), std::move(atoms));
 }
 
-bool CollectContextBranches(LogicalOperator &op, TableIndex cte_index,
-                            vector<pair<LogicalAggregate *, LogicalCTERef *>> &branches) {
+bool CollectContextBranches(
+    LogicalOperator &op, TableIndex cte_index,
+    vector<pair<reference<LogicalAggregate>, reference<LogicalCTERef>>> &branches) {
 	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op.children.size() == 1 &&
 	    op.children[0]->type == LogicalOperatorType::LOGICAL_CTE_REF) {
 		auto &reference = op.children[0]->Cast<LogicalCTERef>();
 		if (reference.cte_index != cte_index) {
 			return false;
 		}
-		branches.emplace_back(&op.Cast<LogicalAggregate>(), &reference);
+		branches.emplace_back(op.Cast<LogicalAggregate>(), reference);
 		return true;
 	}
 	if (op.type == LogicalOperatorType::LOGICAL_CTE_REF && op.Cast<LogicalCTERef>().cte_index == cte_index) {
@@ -496,17 +497,18 @@ idx_t FindOrAddStateAtom(vector<MeasureStateAtomCandidate> &atoms, unique_ptr<Bo
 
 bool TraceContextDefinitionBinding(LogicalOperator &root, LogicalAggregate &dedup, ColumnBinding binding,
                                    ColumnBinding &result) {
-	auto current = &root;
-	while (current != &dedup) {
-		if (current->type != LogicalOperatorType::LOGICAL_PROJECTION || current->children.size() != 1) {
+	reference<LogicalOperator> current(root);
+	while (&current.get() != &dedup) {
+		auto &op = current.get();
+		if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || op.children.size() != 1) {
 			return false;
 		}
-		auto &projection = current->Cast<LogicalProjection>();
+		auto &projection = op.Cast<LogicalProjection>();
 		if (binding.table_index != projection.table_index || binding.column_index >= projection.expressions.size() ||
 		    !IsDirectRef(*projection.expressions[binding.column_index], binding)) {
 			return false;
 		}
-		current = current->children[0].get();
+		current = *op.children[0];
 	}
 	if ((binding.table_index != dedup.group_index || binding.column_index >= dedup.groups.size()) &&
 	    (binding.table_index != dedup.aggregate_index || binding.column_index >= dedup.expressions.size())) {
@@ -516,15 +518,16 @@ bool TraceContextDefinitionBinding(LogicalOperator &root, LogicalAggregate &dedu
 	return true;
 }
 
-bool TraceContextDefinition(LogicalOperator &root, LogicalAggregate *&dedup, vector<ColumnBinding> &bindings) {
-	auto current = &root;
+bool TraceContextDefinition(LogicalOperator &root, optional_ptr<LogicalAggregate> &dedup,
+                            vector<ColumnBinding> &bindings) {
+	optional_ptr<LogicalOperator> current(root);
 	while (current->type == LogicalOperatorType::LOGICAL_PROJECTION && current->children.size() == 1) {
-		current = current->children[0].get();
+		current = *current->children[0];
 	}
 	if (current->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		return false;
 	}
-	dedup = &current->Cast<LogicalAggregate>();
+	dedup = current->Cast<LogicalAggregate>();
 	for (auto &binding : root.GetColumnBindings()) {
 		ColumnBinding source;
 		if (!TraceContextDefinitionBinding(root, *dedup, binding, source)) {
@@ -543,12 +546,12 @@ unique_ptr<ContextMeasureStateProof> TryProveContext(Optimizer &optimizer, Logic
 	if (cte.materialize != CTEMaterialize::CTE_MATERIALIZE_ALWAYS || !cte.correlated_columns.empty()) {
 		return nullptr;
 	}
-	vector<pair<LogicalAggregate *, LogicalCTERef *>> raw_branches;
+	vector<pair<reference<LogicalAggregate>, reference<LogicalCTERef>>> raw_branches;
 	if (!CollectContextBranches(*candidate.children[1], cte.table_index, raw_branches) || raw_branches.size() < 2) {
 		return nullptr;
 	}
-	const auto report_group_count = raw_branches[0].first->groups.size();
-	LogicalAggregate *dedup_ptr;
+	const auto report_group_count = raw_branches[0].first.get().groups.size();
+	optional_ptr<LogicalAggregate> dedup_ptr;
 	vector<ColumnBinding> definition_bindings;
 	if (!TraceContextDefinition(*candidate.children[0], dedup_ptr, definition_bindings)) {
 		return nullptr;
@@ -563,8 +566,8 @@ unique_ptr<ContextMeasureStateProof> TryProveContext(Optimizer &optimizer, Logic
 	vector<MeasureStateAtomCandidate> atoms;
 	vector<bool> used_carriers(bank->presence_output, false);
 	for (auto &raw_branch : raw_branches) {
-		auto &aggregate = *raw_branch.first;
-		auto &reference = *raw_branch.second;
+		auto &aggregate = raw_branch.first.get();
+		auto &reference = raw_branch.second.get();
 		if (!aggregate.grouping_sets.empty() || !aggregate.grouping_functions.empty() ||
 		    aggregate.expressions.empty() || aggregate.groups.size() != report_group_count ||
 		    reference.correlated_columns != 0 || reference.is_recurring ||

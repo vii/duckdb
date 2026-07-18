@@ -64,7 +64,7 @@ public:
 			    ColumnBinding(producer_group_index, ProjectionIndex(i));
 		}
 
-		vector<CertifiedStateAtom *> atoms_by_slot(atoms.size(), nullptr);
+		vector<optional_ptr<CertifiedStateAtom>> atoms_by_slot(atoms.size());
 		for (auto &atom : atoms) {
 			if (atom.output_slot >= atoms.size() || atoms_by_slot[atom.output_slot]) {
 				throw InternalException("Measure state bank has duplicate atom output slots");
@@ -517,8 +517,9 @@ MeasureStatePushdownResult BuildContext(Optimizer &optimizer, unique_ptr<Logical
 	}
 	consumer->ResolveOperatorTypes();
 
-	// Commit is now a no-fail move-only sequence. Every expression, projection
-	// map, output type and branch replacement was checked on detached nodes.
+	// After commit starts, ownership moves forward without a recoverable
+	// fallback. Expressions, projection maps, output types and branch
+	// replacements were checked on detached nodes first.
 	auto &cte = proof->cte.get();
 	auto candidate_plan = std::move(fallback.plan);
 	auto definition_owner = std::move(candidate_plan->children[0]);

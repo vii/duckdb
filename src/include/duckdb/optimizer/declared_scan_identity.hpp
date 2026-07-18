@@ -10,6 +10,7 @@
 
 #include "duckdb/common/common.hpp"
 #include "duckdb/common/optional.hpp"
+#include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/table_column.hpp"
 #include "duckdb/planner/column_binding.hpp"
 
@@ -50,7 +51,7 @@ private:
 	static bool Validate(const vector<column_t> &column_ids, const vector<TableColumn> &columns);
 	bool MatchesScan(const LogicalGet &scan) const;
 
-	const LogicalGet *scan;
+	optional_ptr<const LogicalGet> scan;
 	vector<column_t> column_ids;
 	vector<TableColumn> columns;
 };

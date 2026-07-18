@@ -180,8 +180,9 @@ private:
 
 namespace {
 
-LogicalProjection *FindDefinitionProjection(LogicalOperator &op, const ColumnBinding &binding, idx_t &matches) {
-	LogicalProjection *result = nullptr;
+optional_ptr<LogicalProjection> FindDefinitionProjection(LogicalOperator &op, const ColumnBinding &binding,
+                                                         idx_t &matches) {
+	optional_ptr<LogicalProjection> result;
 	if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
 		auto &projection = op.Cast<LogicalProjection>();
 		if (projection.table_index == binding.table_index && binding.column_index < projection.expressions.size()) {
@@ -198,8 +199,8 @@ LogicalProjection *FindDefinitionProjection(LogicalOperator &op, const ColumnBin
 	return result;
 }
 
-LogicalGet *FindSourceScan(LogicalOperator &op, TableIndex table_index, idx_t &matches) {
-	LogicalGet *result = nullptr;
+optional_ptr<LogicalGet> FindSourceScan(LogicalOperator &op, TableIndex table_index, idx_t &matches) {
+	optional_ptr<LogicalGet> result;
 	if (op.type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = op.Cast<LogicalGet>();
 		if (get.table_index == table_index) {
@@ -269,8 +270,9 @@ idx_t FindPreparedBank(const vector<PreparedMeasureBank> &banks, const LogicalPr
 	return DConstants::INVALID_INDEX;
 }
 
-bool FindProducer(const MeasureAggregateCall &call, LogicalOperator &input, LogicalProjection *&definition_projection,
-                  LogicalGet *&source_scan, optional<DeclaredScanIdentity> &declared_identity,
+bool FindProducer(const MeasureAggregateCall &call, LogicalOperator &input,
+                  optional_ptr<LogicalProjection> &definition_projection, optional_ptr<LogicalGet> &source_scan,
+	              optional<DeclaredScanIdentity> &declared_identity,
                   vector<ColumnBinding> &definition_sources, string &error, ClientContext &context) {
 	ColumnBinding input_binding;
 	if (!call.GetInputBinding(input_binding)) {
@@ -559,8 +561,8 @@ unique_ptr<PreparedMeasureAggregate> MeasureInvocationPreparationState::TryTake(
 				return nullptr;
 			}
 		}
-		LogicalProjection *definition_projection;
-		LogicalGet *source_scan;
+		optional_ptr<LogicalProjection> definition_projection;
+		optional_ptr<LogicalGet> source_scan;
 		optional<DeclaredScanIdentity> declared_identity;
 		vector<ColumnBinding> definition_sources;
 		if (!FindProducer(call, *input, definition_projection, source_scan, declared_identity, definition_sources,

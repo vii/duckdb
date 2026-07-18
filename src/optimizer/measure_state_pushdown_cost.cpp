@@ -22,8 +22,8 @@ CertifiedStateAtom::CertifiedStateAtom(idx_t output_slot_p, AggregateStatePipeli
 
 namespace {
 
-LogicalGet *FindGet(LogicalOperator &op, TableIndex table_index) {
-	LogicalGet *result = nullptr;
+optional_ptr<LogicalGet> FindGet(LogicalOperator &op, TableIndex table_index) {
+	optional_ptr<LogicalGet> result;
 	if (op.type == LogicalOperatorType::LOGICAL_GET && op.Cast<LogicalGet>().table_index == table_index) {
 		result = &op.Cast<LogicalGet>();
 	}
