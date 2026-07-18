@@ -1,0 +1,7 @@
+# name: benchmark/micro/aggregate/measure_state_context_canonical.benchmark
+# description: Canonical shared-bank baseline for current and prior-year revenue
+# group: [aggregate]
+
+template benchmark/micro/aggregate/measure_state_context.benchmark.in
+DISPLAY_NAME=Canonical Measure Plan - Current and Prior Revenue
+OPTIMIZER_SETTING=SET disabled_optimizers TO 'measure_state_pushdown';

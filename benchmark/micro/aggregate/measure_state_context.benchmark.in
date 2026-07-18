@@ -1,0 +1,43 @@
+name ${DISPLAY_NAME}
+group aggregate
+
+load
+CREATE TABLE retail_sales AS
+SELECT
+  (2020 + (i // 10000) % 5)::INTEGER AS fiscal_year,
+  (i % 10000)::INTEGER AS sku_id,
+  100::BIGINT AS revenue_cents
+FROM range(10000000) sales(i);
+CREATE TABLE product_channels AS
+SELECT
+  sku_id::INTEGER AS sku_id,
+  ((sku_id // 5) % 2)::INTEGER AS region_id,
+  channel_id::INTEGER AS channel_id
+FROM range(10000) products(sku_id), range(5) channels(channel_id);
+ANALYZE retail_sales;
+ANALYZE product_channels;
+${OPTIMIZER_SETTING}
+
+run
+SELECT fiscal_year, region_id,
+       MEASURE_AGG(revenue),
+       MEASURE_AGG(revenue AT (SET fiscal_year = fiscal_year - 1))
+FROM (
+  SELECT fiscal_year, sku_id, MEASURE revenue:SUM(revenue_cents)
+  FROM retail_sales
+) measured_sales
+LEFT JOIN product_channels USING (sku_id)
+GROUP BY fiscal_year, region_id
+ORDER BY fiscal_year, region_id
+
+result IIII
+2020	0	100000000	NULL
+2020	1	100000000	NULL
+2021	0	100000000	100000000
+2021	1	100000000	100000000
+2022	0	100000000	100000000
+2022	1	100000000	100000000
+2023	0	100000000	100000000
+2023	1	100000000	100000000
+2024	0	100000000	100000000
+2024	1	100000000	100000000

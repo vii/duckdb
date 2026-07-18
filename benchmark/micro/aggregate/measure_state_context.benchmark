@@ -1,0 +1,7 @@
+# name: benchmark/micro/aggregate/measure_state_context.benchmark
+# description: One pushed retail state bank feeds current and prior-year revenue
+# group: [aggregate]
+
+template benchmark/micro/aggregate/measure_state_context.benchmark.in
+DISPLAY_NAME=Measure State Pushdown - Current and Prior Revenue
+OPTIMIZER_SETTING=SET disabled_optimizers TO '';
