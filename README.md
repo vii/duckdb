@@ -21,6 +21,24 @@ DuckDB is available as a [standalone CLI application](https://duckdb.org/docs/cu
 
 For more information on using DuckDB, please refer to the [DuckDB documentation](https://duckdb.org/docs/current/).
 
+## Experimental Measures
+
+This branch implements an experimental subset of [Measures in SQL](https://arxiv.org/abs/2406.00251): `MEASURE`, `MEASURE_AGG`, and `SET` context shifts evaluated without multiplying producer values by join fanout. For eligible retained-fanout joins, it also shares producer-side aggregate states across current and modified contexts:
+
+```sql
+SELECT fiscal_year, region_id,
+       MEASURE_AGG(revenue),
+       MEASURE_AGG(revenue AT (SET fiscal_year = fiscal_year - 1))
+FROM (
+  SELECT fiscal_year, sku_id, MEASURE revenue:SUM(revenue_cents)
+  FROM retail_sales
+) sales
+LEFT JOIN product_channels USING (sku_id)
+GROUP BY fiscal_year, region_id;
+```
+
+The [BI examples](test/sql/aggregate/aggregates/measure_canonical_bi.test) include vehicle insurance repeated by rides (`3300` naively versus `2100` correctly), order revenue repeated by lines (`280` versus `180`), and campaign budgets repeated by touches (`3000` versus `1500`). On a 10-million-row current/prior-year benchmark with five-way fanout, state pushdown reduced the join from 50 million to 250 thousand rows. Across 20 runs, median runtime improved from `3.749s` to `0.181s` on one thread and from `0.836s` to `0.128s` on four threads; profiled CPU fell 83.0%, peak buffer memory 65.0%, and peak RSS 61.4%, with unchanged scan I/O. See the [benchmark](benchmark/micro/aggregate/measure_state_context.benchmark.in) and [optimizer tests](test/sql/optimizer/measure_state_pushdown.test).
+
 ## Installation
 
 If you want to install DuckDB, please see [our installation page](https://duckdb.org/docs/installation/) for instructions.
