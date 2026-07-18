@@ -11,7 +11,7 @@
 
 namespace duckdb {
 
-TEST_CASE("Test measure type serialization", "[serialization]") {
+TEST_CASE("Test measure type serialization", "[serialization][measure]") {
 	auto measure_type_in =
 	    LogicalType::MEASURE_TYPE(LogicalType::INTEGER, "m", make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
 	auto different_measure_type =
@@ -56,9 +56,7 @@ TEST_CASE("Test measure type serialization", "[serialization]") {
 	BinaryDeserializer deserializer(stream);
 	auto measure_type_out = LogicalType::Deserialize(deserializer);
 	REQUIRE(measure_type_out == measure_type_in);
-	REQUIRE(measure_type_in == measure_type_out);
 	REQUIRE(measure_type_in != different_measure_type);
-	REQUIRE(measure_type_out != different_measure_type);
 
 	// Verify the deserialized type matches the original
 	REQUIRE(measure_type_in.id() == measure_type_out.id());
@@ -75,31 +73,29 @@ TEST_CASE("Test measure type serialization", "[serialization]") {
 
 	auto copied_type = measure_type_in.Copy();
 	auto deep_copied_type = measure_type_in.DeepCopy();
-	auto reconstructed_type =
-	    TypeVisitor::VisitReplace(measure_type_in, [](const LogicalType &type) { return type; });
+	auto reconstructed_type = TypeVisitor::VisitReplace(measure_type_in, [](const LogicalType &type) { return type; });
 	REQUIRE(MeasureTypeInfo::DefinitionKey(copied_type) == definition_key);
 	REQUIRE(MeasureTypeInfo::DefinitionKey(deep_copied_type) == definition_key);
 	REQUIRE(MeasureTypeInfo::DefinitionKey(reconstructed_type) == definition_key);
 
 	auto explicit_key = MeasureDefinitionKey::CreateLineage().BindNewInstance();
-	auto explicit_type = LogicalType::MEASURE_TYPE(
-	    LogicalType::INTEGER, "explicit", make_uniq<BoundConstantExpression>(Value::INTEGER(7)), explicit_key);
+	auto explicit_type = LogicalType::MEASURE_TYPE(LogicalType::INTEGER, "explicit",
+	                                               make_uniq<BoundConstantExpression>(Value::INTEGER(7)), explicit_key);
 	REQUIRE(MeasureTypeInfo::DefinitionKey(explicit_type) == explicit_key);
 }
 
-TEST_CASE("Test measure type debug formatting", "[serialization]") {
+TEST_CASE("Test measure type debug formatting", "[serialization][measure]") {
 	auto measure_type =
 	    LogicalType::MEASURE_TYPE(LogicalType::INTEGER, "m", make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
 	BoundConstantExpression expanded_expression(Value::INTEGER(7));
 
-	REQUIRE(MeasureTypeInfo::MeasureDefinitionDebugString(measure_type) ==
-	        "measure \"m\" with bound definition: 7");
+	REQUIRE(MeasureTypeInfo::MeasureDefinitionDebugString(measure_type) == "measure \"m\" with bound definition: 7");
 	REQUIRE(MeasureTypeInfo::MeasureExpansionDebugString(measure_type, expanded_expression) ==
 	        "measure \"m\" with bound definition: 7; expanded expression: 7");
 	REQUIRE(StringUtil::Contains(MeasureTypeInfo::MeasureDebugString(measure_type), "MEASURE m: 7 -> INTEGER"));
 }
 
-TEST_CASE("Test measure type value serialization", "[serialization]") {
+TEST_CASE("Test measure type value serialization", "[serialization][measure]") {
 	auto measure_type =
 	    LogicalType::MEASURE_TYPE(LogicalType::INTEGER, "m", make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
 
@@ -124,7 +120,7 @@ TEST_CASE("Test measure type value serialization", "[serialization]") {
 	        MeasureTypeInfo::DefinitionKey(measure_value.type()));
 }
 
-TEST_CASE("Test non-null measure value serialization fails clearly", "[serialization]") {
+TEST_CASE("Test non-null measure value serialization fails clearly", "[serialization][measure]") {
 	auto measure_type =
 	    LogicalType::MEASURE_TYPE(LogicalType::INTEGER, "m", make_uniq<BoundConstantExpression>(Value::INTEGER(7)));
 	Value measure_value = Value::INTEGER(7);

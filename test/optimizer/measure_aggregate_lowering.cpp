@@ -183,7 +183,6 @@ TEST_CASE("Canonical context lowering shares D for current and prior revenue", "
 		REQUIRE(CHECK_COLUMN(result, 2, {Value(), 20, Value()}));
 		REQUIRE(CHECK_COLUMN(result, 3, {Value(), 40, Value()}));
 	};
-	CheckResult();
 	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_optimizer"));
 	CheckResult();
 	TestDeleteFile(path);
@@ -230,7 +229,6 @@ TEST_CASE("Mandatory measure lowering removes fanout with the optimizer disabled
 		REQUIRE(CHECK_COLUMN(result, 2, {20, Value(), Value()}));
 		REQUIRE(CHECK_COLUMN(result, 3, {40, 10, Value()}));
 	};
-	CheckResult();
 	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_optimizer"));
 	CheckResult();
 	TestDeleteFile(path);

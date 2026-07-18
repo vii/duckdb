@@ -6,6 +6,7 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
+#include "duckdb/planner/operator/logical_dependent_join.hpp"
 #include "duckdb/planner/operator/logical_distinct.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -109,13 +110,19 @@ TEST_CASE("Logical column flow classifies set and correlated subtrees", "[optimi
 	REQUIRE(!LogicalColumnFlow::ContainsCorrelatedOperator(union_all));
 	REQUIRE(!LogicalColumnFlow::OperatorIsHiddenBindingBarrier(union_all, 0));
 
+	auto dependent = make_uniq<LogicalDependentJoin>(JoinType::INNER);
+	dependent->children.push_back(MakeColumnSource(TableIndex(46), 1));
+	dependent->children.push_back(MakeColumnSource(TableIndex(47), 2));
+	auto correlated_wrapper = make_uniq<LogicalFilter>();
+	correlated_wrapper->children.push_back(std::move(dependent));
+	REQUIRE(LogicalColumnFlow::ContainsCorrelatedOperator(*correlated_wrapper));
+
 	vector<unique_ptr<LogicalOperator>> distinct_children;
 	distinct_children.push_back(MakeColumnSource(TableIndex(43), 1));
 	distinct_children.push_back(MakeColumnSource(TableIndex(44), 2));
 	LogicalSetOperation union_distinct(TableIndex(45), 1, std::move(distinct_children),
 	                                   LogicalOperatorType::LOGICAL_UNION, false);
 	REQUIRE(LogicalColumnFlow::OperatorIsHiddenBindingBarrier(union_distinct, 0));
-	REQUIRE(LogicalColumnFlow::OperatorIsCorrelated(LogicalOperatorType::LOGICAL_DEPENDENT_JOIN));
 }
 
 TEST_CASE("Logical column flow traces copies to their definition boundary", "[optimizer][column_flow]") {
@@ -153,7 +160,7 @@ TEST_CASE("Logical column flow traces copies to their definition boundary", "[op
 	REQUIRE(!LogicalColumnFlow::TraceBindingLineage(malformed, SourceBinding(TableIndex(54)), source));
 }
 
-TEST_CASE("Logical column flow remaps expression bindings atomically", "[optimizer][column_flow]") {
+TEST_CASE("Logical column flow collects and remaps expression bindings", "[optimizer][column_flow]") {
 	auto source = SourceBinding(TableIndex(60));
 	auto replacement = ColumnBinding(TableIndex(61), ProjectionIndex(3));
 	auto expression = make_uniq<BoundColumnRefExpression>("revenue", LogicalType::BIGINT, source);
@@ -189,7 +196,7 @@ TEST_CASE("Logical column flow resolves output types and definitions", "[optimiz
 	REQUIRE(LogicalColumnFlow::GetOutputBindingType(*source, SourceBinding(source_index), output_type));
 	REQUIRE(output_type == LogicalType::INTEGER);
 	REQUIRE(!LogicalColumnFlow::GetOutputBindingType(*source, ColumnBinding(source_index, ProjectionIndex(1)),
-	                                                output_type));
+	                                                 output_type));
 
 	auto resolved = LogicalColumnFlow::ResolveBinding(SourceBinding(source_index), *source);
 	REQUIRE(resolved);
@@ -238,13 +245,14 @@ TEST_CASE("Hidden binding sets are exposed in source order", "[optimizer][column
 	unique_ptr<LogicalOperator> root = std::move(filter);
 
 	vector<ColumnBinding> visible;
-	REQUIRE(LogicalColumnFlow::MakeBindingsVisible(
-	    root, {ColumnBinding(source_index, ProjectionIndex(2)), ColumnBinding(source_index, ProjectionIndex(1)),
-	           ColumnBinding(source_index, ProjectionIndex(2))},
-	    visible));
+	REQUIRE(LogicalColumnFlow::MakeBindingsVisible(root,
+	                                               {ColumnBinding(source_index, ProjectionIndex(2)),
+	                                                ColumnBinding(source_index, ProjectionIndex(1)),
+	                                                ColumnBinding(source_index, ProjectionIndex(2))},
+	                                               visible));
 	REQUIRE(visible == vector<ColumnBinding> {ColumnBinding(source_index, ProjectionIndex(2)),
-	                                         ColumnBinding(source_index, ProjectionIndex(1)),
-	                                         ColumnBinding(source_index, ProjectionIndex(2))});
+	                                          ColumnBinding(source_index, ProjectionIndex(1)),
+	                                          ColumnBinding(source_index, ProjectionIndex(2))});
 	REQUIRE(root->Cast<LogicalFilter>().projection_map ==
 	        vector<ProjectionIndex> {ProjectionIndex(0), ProjectionIndex(2), ProjectionIndex(1)});
 
@@ -290,10 +298,9 @@ TEST_CASE("Hidden binding set failure rolls back scan columns", "[optimizer][col
 	auto get_index = TableIndex(125);
 	TableFunction function(Identifier("visibility_batch_get"), {}, nullptr);
 	virtual_column_map_t virtual_columns;
-	auto get = make_uniq<LogicalGet>(get_index, std::move(function), nullptr,
-	                                 vector<LogicalType> {LogicalType::INTEGER, LogicalType::BIGINT},
-	                                 vector<Identifier> {Identifier("first"), Identifier("second")},
-	                                 std::move(virtual_columns));
+	auto get = make_uniq<LogicalGet>(
+	    get_index, std::move(function), nullptr, vector<LogicalType> {LogicalType::INTEGER, LogicalType::BIGINT},
+	    vector<Identifier> {Identifier("first"), Identifier("second")}, std::move(virtual_columns));
 	get->AddColumnId(0);
 	get->projection_ids.push_back(ProjectionIndex(0));
 	auto get_ptr = get.get();
@@ -319,10 +326,9 @@ TEST_CASE("Hidden binding set failure restores an empty scan", "[optimizer][colu
 	auto get_index = TableIndex(127);
 	TableFunction function(Identifier("empty_visibility_batch_get"), {}, nullptr);
 	virtual_column_map_t virtual_columns;
-	auto get = make_uniq<LogicalGet>(get_index, std::move(function), nullptr,
-	                                 vector<LogicalType> {LogicalType::INTEGER, LogicalType::BIGINT},
-	                                 vector<Identifier> {Identifier("first"), Identifier("second")},
-	                                 std::move(virtual_columns));
+	auto get = make_uniq<LogicalGet>(
+	    get_index, std::move(function), nullptr, vector<LogicalType> {LogicalType::INTEGER, LogicalType::BIGINT},
+	    vector<Identifier> {Identifier("first"), Identifier("second")}, std::move(virtual_columns));
 	auto get_ptr = get.get();
 
 	auto blocked_index = TableIndex(128);
@@ -357,7 +363,7 @@ TEST_CASE("Hidden binding batch allocates distinct projection outputs", "[optimi
 	    root, {ColumnBinding(source_index, ProjectionIndex(1)), ColumnBinding(source_index, ProjectionIndex(2))},
 	    visible));
 	REQUIRE(visible == vector<ColumnBinding> {ColumnBinding(projection_index, ProjectionIndex(1)),
-	                                         ColumnBinding(projection_index, ProjectionIndex(2))});
+	                                          ColumnBinding(projection_index, ProjectionIndex(2))});
 	REQUIRE(root->Cast<LogicalProjection>().expressions.size() == 3);
 	REQUIRE(root->types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::BIGINT, LogicalType::VARCHAR});
 }

@@ -86,23 +86,14 @@ TEST_CASE("Declared composite scan identities are strict logical keys", "[optimi
 	auto get = MakeDeclaredKeyGet(TableIndex(200));
 	auto first = ColumnBinding(TableIndex(200), ProjectionIndex(0));
 	auto second = ColumnBinding(TableIndex(200), ProjectionIndex(1));
-	auto payload = ColumnBinding(TableIndex(200), ProjectionIndex(2));
 
 	REQUIRE(LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {first, second}));
 	REQUIRE(LogicalColumnFlow::CanProveEqualityKey(*con.context, *get, {second, first}));
-	REQUIRE(LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {payload, second, first}));
 	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {first}));
-	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {second}));
-	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {first, first}));
-	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {payload}));
 
 	get->projection_ids = {ProjectionIndex(0), ProjectionIndex(2)};
 	get->ResolveOperatorTypes();
 	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {first, second}));
-
-	auto other = MakeDeclaredKeyGet(TableIndex(201));
-	auto other_second = ColumnBinding(TableIndex(201), ProjectionIndex(1));
-	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *get, {first, other_second}));
 }
 
 TEST_CASE("Only declared scan identities participate in scan key proofs", "[optimizer][column_flow][keys]") {

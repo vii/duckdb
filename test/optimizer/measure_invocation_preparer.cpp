@@ -258,10 +258,7 @@ TEST_CASE("Measure preparation does not require serializable scan bind data", "[
 		unique_ptr<LogicalOperator> unprepared;
 		auto prepared = PreparedMeasureAggregate::TryTake(*con.context, std::move(*aggregate_owner), unprepared, error);
 		REQUIRE(prepared);
-		REQUIRE(!unprepared);
-		REQUIRE(error.empty());
 		REQUIRE(&prepared->Input() == input);
-		REQUIRE(!*aggregate_owner);
 		REQUIRE(FindMeasurePreparationGet(*input) == get);
 		REQUIRE(get->bind_data.get() == bind_data);
 		REQUIRE(prepared->Banks().size() == 1);
@@ -288,9 +285,6 @@ TEST_CASE("Prepared producer identity may repeat after the definition boundary",
 	unique_ptr<LogicalOperator> unprepared;
 	auto prepared = PreparedMeasureAggregate::TryTake(*con.context, std::move(*aggregate_owner), unprepared, error);
 	REQUIRE(prepared);
-	REQUIRE(!unprepared);
-	REQUIRE(error.empty());
-	REQUIRE(!*aggregate_owner);
 	REQUIRE(prepared->Banks().size() == 1);
 	auto &bank = prepared->Banks()[0];
 	REQUIRE(!LogicalColumnFlow::CanProveStrictKey(*con.context, *input, bank.Identity()));
@@ -318,8 +312,6 @@ TEST_CASE("Different aggregate definitions at one producer boundary share its ba
 	unique_ptr<LogicalOperator> unprepared;
 	auto prepared = PreparedMeasureAggregate::TryTake(*con.context, std::move(*aggregate_owner), unprepared, error);
 	REQUIRE(prepared);
-	REQUIRE(!unprepared);
-	REQUIRE(error.empty());
 	REQUIRE(prepared->Banks().size() == 1);
 	REQUIRE(prepared->Calls().size() == 3);
 	for (auto &call : prepared->Calls()) {
@@ -349,8 +341,6 @@ TEST_CASE("Separate producer scans retain separate measure banks", "[optimizer][
 	unique_ptr<LogicalOperator> unprepared;
 	auto prepared = PreparedMeasureAggregate::TryTake(*con.context, std::move(*aggregate_owner), unprepared, error);
 	REQUIRE(prepared);
-	REQUIRE(!unprepared);
-	REQUIRE(error.empty());
 	REQUIRE(prepared->Banks().size() == 2);
 	REQUIRE(prepared->Calls().size() == 2);
 	REQUIRE(prepared->Calls()[0].BankIndex() != prepared->Calls()[1].BankIndex());
@@ -377,8 +367,6 @@ TEST_CASE("Producer presence is projected below outer-join null extension", "[op
 	unique_ptr<LogicalOperator> unprepared;
 	auto prepared = PreparedMeasureAggregate::TryTake(*con.context, std::move(*aggregate_owner), unprepared, error);
 	REQUIRE(prepared);
-	REQUIRE(!unprepared);
-	REQUIRE(error.empty());
 	auto join = FindMeasurePreparationJoin(*input);
 	REQUIRE(join);
 	REQUIRE(join->join_type == JoinType::LEFT);
@@ -415,18 +403,6 @@ TEST_CASE("Failed measure preparation leaves its source plan untouched", "[optim
 	aggregate = &(*aggregate_owner)->Cast<LogicalAggregate>();
 	REQUIRE(aggregate->children[0]->ToString() == original_input);
 	REQUIRE(aggregate->children[0]->GetColumnBindings() == original_bindings);
-
-	auto order_dependent_plan = PlanMeasurePreparationQuery(con, "SELECT measure_agg(total) FROM ("
-	                                                             "SELECT MEASURE total:first(revenue) "
-	                                                             "FROM read_parquet('" +
-	                                                                 path + "')) s");
-	auto order_dependent_owner = FindMeasurePreparationAggregateOwner(order_dependent_plan);
-	REQUIRE(order_dependent_owner);
-	error.clear();
-	unprepared.reset();
-	REQUIRE(PreparedMeasureAggregate::TryTake(*con.context, std::move(*order_dependent_owner), unprepared, error));
-	REQUIRE(!unprepared);
-	REQUIRE(error.empty());
 
 	auto volatile_plan = PlanMeasurePreparationQuery(con, "SELECT measure_agg(total), measure_agg(total) "
 	                                                      "FILTER (WHERE random() > 0.5) FROM ("

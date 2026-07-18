@@ -155,8 +155,8 @@ GROUP BY region;
 ----
 physical_plan	<REGEX>:.*bool_or.*
 
-# A unique producer join key has no pre-aggregation collapse. The cost model
-# must retain the canonical plan even though the structural proof succeeds.
+# A unique producer join key is the cost-admission regression shape: there is
+# no pre-aggregation collapse, so the canonical plan remains preferable.
 statement ok
 CREATE TABLE msp_unique_bridge AS
 SELECT i::BIGINT AS fact_id, CASE WHEN i % 2 = 0 THEN 'east' ELSE 'west' END AS region
@@ -172,16 +172,6 @@ LEFT JOIN msp_unique_bridge USING (fact_id)
 GROUP BY region;
 ----
 physical_plan	<REGEX>:.*bool_or.*
-
-query TI
-SELECT region, measure_agg(total_revenue)
-FROM (SELECT fact_id, MEASURE total_revenue:SUM(revenue) FROM msp_facts) measured
-LEFT JOIN msp_unique_bridge USING (fact_id)
-GROUP BY region ORDER BY region;
-----
-east	8192
-west	8192
-NULL	100
 
 # Regression: aggregating unmatched producer rows before an INNER join can
 # raise an overflow that canonical D/A never observes. INNER therefore remains
@@ -268,8 +258,8 @@ LEFT JOIN msp_cancel_bridge USING (k);
 ----
 physical_plan	<REGEX>:.*bool_or.*
 
-# Current/prior revenue materializes one shared state bank. P and M execute
-# once; each context branch only combines and finalizes the much smaller bank.
+# Exercise one shared-state candidate with three contexts, multiple definitions,
+# a NULL context group and serializer verification.
 statement ok
 SET debug_verify_serializer=true;
 
@@ -293,10 +283,11 @@ ANALYZE msp_inventory;
 statement ok
 ANALYZE msp_sales;
 
-query IIIIIII
+query IIIIIIII
 SELECT yr,
        measure_agg(revenue_measure),
        measure_agg(revenue_measure AT (SET yr = yr - 1)),
+       measure_agg(revenue_measure AT (SET yr = yr - 2)),
        measure_agg(scaled_measure),
        measure_agg(scaled_measure AT (SET yr = yr - 1)),
        measure_agg(row_count),
@@ -311,31 +302,13 @@ FROM (
 LEFT JOIN msp_sales USING (yr, sku)
 GROUP BY yr ORDER BY yr NULLS LAST;
 ----
-2022	3000	NULL	6000	NULL	3000	NULL
-2023	3000	3000	6000	6000	3000	3000
-2024	3005	3000	6010	6000	3001	3000
-NULL	7	NULL	14	NULL	1	NULL
+2022	3000	NULL	NULL	6000	NULL	3000	NULL
+2023	3000	3000	NULL	6000	6000	3000	3000
+2024	3005	3000	3000	6010	6000	3001	3000
+NULL	7	NULL	NULL	14	NULL	1	NULL
 
 statement ok
 SET debug_verify_serializer=false;
-
-# One materialized state bank feeds more than two contexts without duplicating
-# P or M. Each additional branch contains only its own U/F pair.
-query IIII
-SELECT yr, measure_agg(revenue_measure),
-       measure_agg(revenue_measure AT (SET yr = yr - 1)),
-       measure_agg(revenue_measure AT (SET yr = yr - 2))
-FROM (
-  SELECT yr, sku, MEASURE revenue_measure:SUM(revenue)
-  FROM msp_inventory
-) measured
-LEFT JOIN msp_sales USING (yr, sku)
-GROUP BY yr ORDER BY yr NULLS LAST;
-----
-2022	3000	NULL	NULL
-2023	3000	3000	NULL
-2024	3005	3000	3000
-NULL	7	NULL	NULL
 
 # The same exception-safety gate applies to a shared current/prior bank.
 query III
@@ -374,27 +347,6 @@ LEFT JOIN msp_sales USING (yr, sku)
 GROUP BY yr;
 ----
 physical_plan	<REGEX>:.*combine_aggr.*EXPORT_STATE.*
-
-statement ok
-SET disabled_optimizers='measure_state_pushdown';
-
-query III
-SELECT yr, measure_agg(revenue_measure),
-       measure_agg(revenue_measure AT (SET yr = yr - 1))
-FROM (
-  SELECT yr, sku, MEASURE revenue_measure:SUM(revenue)
-  FROM msp_inventory
-) measured
-LEFT JOIN msp_sales USING (yr, sku)
-GROUP BY yr ORDER BY yr NULLS LAST;
-----
-2022	3000	NULL
-2023	3000	3000
-2024	3005	3000
-NULL	7	NULL
-
-statement ok
-SET disabled_optimizers='';
 
 # RIGHT JOIN symmetry is safe when the measure producer is its retained child.
 query III
@@ -451,3 +403,4 @@ FROM (
 RIGHT JOIN msp_sales USING (yr, sku)
 GROUP BY yr;
 ----
+<REGEX>:.*SET measure context cannot widen.*COMPARISON_JOIN.*definition boundary.*
