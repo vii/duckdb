@@ -13,6 +13,9 @@
   <a href="https://github.com/duckdb/duckdb/releases/"><img src="https://img.shields.io/github/v/release/duckdb/duckdb?color=brightgreen&display_name=tag&logo=duckdb&logoColor=white" alt="Latest Release"></a>
 </p>
 
+> [!IMPORTANT]
+> This is an agent-assisted research prototype.
+
 ## DuckDB
 
 DuckDB is a high-performance analytical database system. It is designed to be fast, reliable, portable, and easy to use. DuckDB provides a rich SQL dialect with support far beyond basic SQL. DuckDB supports arbitrary and nested correlated subqueries, window functions, collations, complex types (arrays, structs, maps), and [several extensions designed to make SQL easier to use](https://duckdb.org/docs/current/sql/dialect/friendly_sql.html).
@@ -21,7 +24,7 @@ DuckDB is available as a [standalone CLI application](https://duckdb.org/docs/cu
 
 For more information on using DuckDB, please refer to the [DuckDB documentation](https://duckdb.org/docs/current/).
 
-## Experimental Measures
+## Experimental Measures Branch
 
 This branch implements an experimental subset of [Measures in SQL](https://arxiv.org/abs/2406.00251): `MEASURE`, `MEASURE_AGG`, and `SET` context shifts evaluated without multiplying producer values by join fanout. For eligible retained-fanout joins, it also shares producer-side aggregate states across current and modified contexts:
 
